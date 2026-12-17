@@ -1,9 +1,11 @@
 // Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 
-//! `spine --mcp`: the connector AI tools talk to, over stdio.  It asks the running monitor on this PC, runs nothing,
-//! and writes only Spine's own watch list and fix notes.  The client may be someone else's service, so every answer
-//! has paths, file and test names, tokens, addresses, the user name and the user's hidden words taken out.
+//! `spine --mcp`: the connector AI tools talk to, over stdio.  It asks the running monitor on this PC.  The twelve
+//! reading tools run nothing and write only Spine's own watch list and fix notes.  The control tools (`service`,
+//! `run_start`, `run_stop`, `run_wait`, `tasks`, `label`, `window`) start and end Spine itself and runs inside
+//! folders a person has allowed, and nothing else; they delete nothing.  The client may be someone else's service, so
+//! every answer has paths, file and test names, tokens, addresses, the user name and the user's hidden words taken out.
 
 // `re!` compiles each pattern once however often it is reached, so a loop costs nothing.
 #![allow(clippy::regex_creation_in_loops)]
@@ -19,6 +21,9 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+#[path = "mcp_control.rs"]
+mod drive;
 
 const NO_WINDOW: u32 = 0x0800_0000;
 
@@ -284,14 +289,42 @@ impl Mcp {
     }
 
     fn get(&self, path: &str) -> Option<Value> {
+        self.request("GET", path, 10).ok()
+    }
+
+    /// One HTTP call to the monitor on this PC.  `Err`: "down" (nothing answers), "refused" (it said no) or "garbled".
+    fn request(&self, method: &str, path: &str, read_seconds: u64) -> Result<Value, &'static str> {
         let port = self.port();
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        let mut s = TcpStream::connect_timeout(&address, Duration::from_millis(500)).ok()?;
-        s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
-        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").ok()?;
+        let mut s =
+            TcpStream::connect_timeout(&address, Duration::from_millis(500)).map_err(|_| "down")?;
+        s.set_read_timeout(Some(Duration::from_secs(read_seconds)))
+            .map_err(|_| "down")?;
+        let token = crate::control::read_token(&self.data);
+        write!(
+            s,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Monitor: 1\r\nX-Spine-Control: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .map_err(|_| "down")?;
         let mut answer = String::new();
-        s.take(4_000_000).read_to_string(&mut answer).ok()?;
-        serde_json::from_str(answer.split_once("\r\n\r\n")?.1).ok()
+        s.take(4_000_000)
+            .read_to_string(&mut answer)
+            .map_err(|_| "down")?;
+        if answer.starts_with("HTTP/1.1 403") {
+            return Err("refused");
+        }
+        let body = answer.split_once("\r\n\r\n").ok_or("garbled")?.1;
+        serde_json::from_str(body).map_err(|_| "garbled")
+    }
+
+    /// Whether the monitor answers, without starting it.
+    fn up(&self) -> bool {
+        self.get("/health").is_some_and(|v| v["app"] == "spine")
+    }
+
+    /// The user pressed Stop (or Claude did): nothing brings Spine back but a deliberate start.
+    fn stopped_on_purpose(&self) -> bool {
+        self.data.join("stopped").exists()
     }
 
     /// Starts the monitor when nothing answers.
@@ -672,6 +705,20 @@ impl Mcp {
             "tools/list" => json!({"tools": tools()}),
             "tools/call" => {
                 let answer = |text: String, error: bool| json!({"content": [{"type": "text", "text": text}], "isError": error});
+                let name = params["name"].as_str().unwrap_or("");
+                if drive::TOOLS.contains(&name) {
+                    let said = self.control(name, &params["arguments"]);
+                    let failed = said["ok"] == false;
+                    return Some(answer(
+                        scrub_all(said, &hide_words(&self.data)).to_string(),
+                        failed,
+                    ));
+                }
+                // After a Stop, the reading tools say so instead of quietly bringing Spine back.
+                if self.stopped_on_purpose() && !self.up() {
+                    let said = json!({"ok": false, "error": "stopped", "hint": "Spine was stopped on purpose. Call the service tool with action start."});
+                    return Some(answer(said.to_string(), true));
+                }
                 if !self.running() {
                     return Some(answer("Spine is not running.".into(), true));
                 }
@@ -702,105 +749,112 @@ fn alerts(list: &Value) -> Vec<String> {
         .collect()
 }
 
-/// (name, what it does, its one argument as (name, type, help), whether it only reads)
-type Tool = (
-    &'static str,
-    &'static str,
-    Option<(&'static str, &'static str, &'static str)>,
-    bool,
-);
+/// One argument of a tool: (name, type, help).  A type of "array" is a list of strings.
+type Arg = (&'static str, &'static str, &'static str);
+
+/// (name, what it does, its arguments, whether it only reads)
+type Tool = (&'static str, &'static str, &'static [Arg], bool);
 
 const TOOLS: [Tool; 12] = [
     ("slowness_log", "Where and why the last wrapped run was slow, compared with earlier runs of the same command.",
-     Some(("run", "string", "A run id from check.py; empty for the latest.")), true),
+     &[("run", "string", "A run id from check.py; empty for the latest.")], true),
     (
         "resume_plan",
         "Runs that failed or were cut off, and what resuming would still have to do.",
-        None,
+        &[],
         true,
     ),
     (
         "build_status",
         "Where the current or last build is: state, step, percent, time left, step times, stalls.",
-        None,
+        &[],
         true,
     ),
     (
         "wait_for_first_error",
         "Blocks until the first error, a stall or the end of a run. Use this instead of polling.",
-        Some((
+        &[(
             "minutes",
             "number",
             "How long to wait at most (default 4, up to 9).",
-        )),
+        )],
         true,
     ),
     (
         "latest_failure",
         "The last failure: step, plain reason, what to do, the lines around it.",
-        None,
+        &[],
         true,
     ),
     (
         "run_errors",
         "Every error and warning of the current or last run.",
-        None,
+        &[],
         true,
     ),
     (
         "slow_spots",
         "What is slow or stuck now, the usual step times and the last slow report.",
-        None,
+        &[],
         true,
     ),
     (
         "runs_history",
         "The last ten runs: how each ended and how long it took.",
-        None,
+        &[],
         true,
     ),
     (
         "watch_status",
         "Whether Spine is following the build you are running.",
-        None,
+        &[],
         true,
     ),
     (
         "watch_log",
         "Makes Spine follow a log file your build writes.",
-        Some((
+        &[(
             "path",
             "string",
             "Full path of the .log, .err or .out file.",
-        )),
+        )],
         false,
     ),
     (
         "remember_fix",
         "After fixing a failure, note in one line what fixed it. Spine shows it next time.",
-        Some(("note", "string", "What fixed it, one line.")),
+        &[("note", "string", "What fixed it, one line.")],
         false,
     ),
     (
         "affected_plan",
         "Which checks the changed files need, instead of the whole build.",
-        Some(("folder", "string", "The project folder (a git repository).")),
+        &[("folder", "string", "The project folder (a git repository).")],
         true,
     ),
 ];
 
+fn schema(kind: &str, help: &str) -> Value {
+    match kind {
+        "array" => json!({"type": "array", "items": {"type": "string"}, "description": help}),
+        _ => json!({"type": kind, "description": help}),
+    }
+}
+
 fn tools() -> Vec<Value> {
-    TOOLS
+    let mut list: Vec<Value> = TOOLS
         .iter()
-        .map(|(name, about, argument, reads)| {
+        .map(|(name, about, arguments, reads)| {
             let mut properties = Map::new();
-            if let Some((key, kind, help)) = argument {
-                properties.insert((*key).into(), json!({"type": kind, "description": help}));
+            for (key, kind, help) in *arguments {
+                properties.insert((*key).into(), schema(kind, help));
             }
             json!({"name": name, "description": about, "inputSchema": {"type": "object", "properties": properties},
                    "annotations": {"readOnlyHint": reads}})
         })
-        .collect()
+        .collect();
+    list.extend(drive::specs());
+    list
 }
 
 /// Reads one JSON message per line until the client goes away.

@@ -7,6 +7,7 @@
 #![windows_subsystem = "windows"]
 
 mod claude;
+mod control;
 mod jobs;
 mod mcp;
 mod procs;
@@ -119,13 +120,35 @@ fn events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
     }
 }
 
-fn serve(mut stream: TcpStream, shared: &Shared, port: u16, started: f64) -> std::io::Result<()> {
+/// "a=1&b=two%20words" as pairs, decoded.  The routes that take several values use this one.
+fn params(query: &str) -> std::collections::HashMap<String, String> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (decode(k), decode(&v.replace('+', " "))))
+        .collect()
+}
+
+/// The routes that start or end something.  They need the control token as well as the usual checks.
+fn needs_token(method: &str, path: &str) -> bool {
+    method == "POST" && matches!(path, "/run/start" | "/run/stop" | "/label" | "/window")
+}
+
+fn serve(
+    mut stream: TcpStream,
+    shared: &Shared,
+    port: u16,
+    started: f64,
+    token: &str,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(20)))?;
-    let mut reader = BufReader::new(stream.try_clone()?.take(16_384));
+    let copy = stream.try_clone()?;
+    not_inherited(&copy);
+    let mut reader = BufReader::new(copy.take(16_384));
     let mut request = String::new();
     reader.read_line(&mut request)?;
-    let (mut host, mut marked) = (String::new(), false);
+    let (mut host, mut marked, mut given) = (String::new(), false, String::new());
     let (mut hosts, mut complete, mut foreign) = (0, false, false);
     loop {
         let mut line = String::new();
@@ -149,6 +172,7 @@ fn serve(mut stream: TcpStream, shared: &Shared, port: u16, started: f64) -> std
                         && origin != format!("http://localhost:{port}");
                 }
                 "x-monitor" => marked = !value.trim().is_empty(),
+                "x-spine-control" => given = value.trim().to_string(),
                 _ => {}
             }
         }
@@ -166,6 +190,9 @@ fn serve(mut stream: TcpStream, shared: &Shared, port: u16, started: f64) -> std
         return reply(&mut stream, "403 Forbidden", "text/plain", b"no");
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if needs_token(method, path) && (token.is_empty() || !control::same(&given, token)) {
+        return reply(&mut stream, "403 Forbidden", "text/plain", b"no");
+    }
     let value = decode(query.split_once('=').map_or("", |q| q.1));
     let body = match (method, path) {
         ("GET", "/") => {
@@ -188,7 +215,8 @@ fn serve(mut stream: TcpStream, shared: &Shared, port: u16, started: f64) -> std
             json!({"ok": true})
         }
         ("GET", "/health") => {
-            json!({"ok": true, "app": "spine", "version": env!("CARGO_PKG_VERSION"), "uptime": text::round(now() - started)})
+            json!({"ok": true, "app": "spine", "version": env!("CARGO_PKG_VERSION"), "uptime": text::round(now() - started),
+                   "control": control::LEVEL, "runs": shared.lock().control.live(now()).len()})
         }
         ("GET", "/help") => json!({
             "GET /status": "state, step, percent, seconds left, alerts, this run's problems",
@@ -203,6 +231,54 @@ fn serve(mut stream: TcpStream, shared: &Shared, port: u16, started: f64) -> std
             let _ = std::fs::write(shared.lock().paths.data.join("stopped"), "");
             reply(&mut stream, "200 OK", "application/json", b"{\"ok\":true}")?;
             std::process::exit(0);
+        }
+        ("GET", "/run") => {
+            let hex = params(query).remove("run").unwrap_or_default();
+            shared.lock().run_brief(&hex)
+        }
+        ("GET", "/tasks") => shared.lock().control_tasks(),
+        ("GET", "/wait") => wait_for_run(shared, &params(query)),
+        ("POST", "/run/start") => control::start_run(shared, port, &params(query)),
+        ("POST", "/run/stop") => {
+            let hex = params(query).remove("run").unwrap_or_default();
+            let said = {
+                let mut monitor = shared.lock();
+                let said = monitor.control.stop(&hex, now());
+                monitor.settle_cancelled();
+                said
+            };
+            shared.push();
+            json!({"ok": said != "unknown", "run": hex, "result": said})
+        }
+        ("POST", "/label") => {
+            let p = params(query);
+            let (hex, name) = (
+                p.get("run").cloned().unwrap_or_default(),
+                control::plain_title(
+                    p.get("title").map_or("", String::as_str),
+                    p.get("job").map_or("", String::as_str),
+                ),
+            );
+            let fine = control::valid_id(&hex)
+                && !name.is_empty()
+                && shared.lock().control.entry(&hex).is_some();
+            if fine {
+                shared.lock().control.labels.insert(hex.clone(), name);
+                shared.push();
+            }
+            json!({"ok": fine, "run": hex})
+        }
+        ("POST", "/window") => {
+            let p = params(query);
+            let (action, target) = (
+                p.get("action").map_or("", String::as_str),
+                p.get("target").map_or("", String::as_str),
+            );
+            if target == "main" {
+                main_window(action)
+            } else {
+                shared.lock().window_action(action, target)
+            }
         }
         ("POST", "/open") => {
             open_window();
@@ -233,6 +309,108 @@ fn serve(mut stream: TcpStream, shared: &Shared, port: u16, started: f64) -> std
         "application/json",
         body.to_string().as_bytes(),
     )
+}
+
+/// A program started while a request is open (a notification, a window, a run) must not keep that connection open
+/// after the answer is sent: the caller would wait for it to end, and be cut off when it does.
+fn not_inherited(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+    }
+    // SAFETY: the handle is this stream's own socket; only its "inherit" flag (1) is cleared.
+    unsafe { SetHandleInformation(stream.as_raw_socket() as isize, 1, 0) };
+}
+
+/// The window of Spine itself: opened if it is not up, brought forward or closed.
+fn main_window(action: &str) -> serde_json::Value {
+    use monitor_core::gdi;
+    match action {
+        "open" if gdi::raise_quietly("SpineWindow", "Spine") => {
+            json!({"ok": true, "window": "already"})
+        }
+        "open" => {
+            open_window();
+            json!({"ok": true, "window": "opened"})
+        }
+        "focus" => {
+            let up = gdi::raise_quietly("SpineWindow", "Spine");
+            json!({"ok": up, "window": if up { "raised" } else { "none" }})
+        }
+        "close" => {
+            let up = gdi::close_titled("SpineWindow", "Spine");
+            json!({"ok": true, "window": if up { "closed" } else { "none" }})
+        }
+        _ => json!({"ok": false, "why": "bad_action"}),
+    }
+}
+
+/// Holds the request until the run ends, shows its first error or stalls, or the time is up: one call, no polling.
+/// `until=end` ignores errors and stalls.
+fn wait_for_run(
+    shared: &Shared,
+    p: &std::collections::HashMap<String, String>,
+) -> serde_json::Value {
+    let hex = p.get("run").cloned().unwrap_or_default();
+    let seconds = p
+        .get("seconds")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(30.0)
+        .clamp(1.0, 540.0);
+    let only_end = p.get("until").is_some_and(|u| u == "end");
+    let end = now() + seconds;
+    let (mut seen, mut before) = (shared.version(), None);
+    loop {
+        let mut brief = shared.lock().run_brief(&hex);
+        let state = brief["state"].as_str().unwrap_or("").to_string();
+        let stalls: Vec<String> = brief["stalls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_string))
+            .filter(|k| ["hung", "slow", "ram"].contains(&k.as_str()))
+            .collect();
+        let before_stalls = before.get_or_insert_with(|| stalls.clone()).clone();
+        let waiting = state == "running" || state == "starting";
+        let why = if !waiting {
+            Some("end")
+        } else if !only_end && !brief["first_error"].is_null() {
+            Some("error")
+        } else if !only_end && stalls.iter().any(|s| !before_stalls.contains(s)) {
+            Some("stall")
+        } else if now() >= end {
+            Some("timeout")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            brief["woke"] = json!(why);
+            return brief;
+        }
+        let left = (end - now()).clamp(0.05, 5.0);
+        seen = shared.wait_for(seen, Duration::from_secs_f64(left));
+    }
+}
+
+/// Where the output of a command-line action goes: a program with no console has to attach to the one that started it.
+fn say(text: &str) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+        fn GetStdHandle(which: u32) -> isize;
+    }
+    // SAFETY: plain calls with no pointers; ATTACH_PARENT_PROCESS and STD_OUTPUT_HANDLE.
+    let redirected = unsafe { GetStdHandle(0xFFFF_FFF5) };
+    if redirected > 0 {
+        println!("{text}");
+        return;
+    }
+    // SAFETY: as above.
+    unsafe { AttachConsole(0xFFFF_FFFF) };
+    if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+        let _ = writeln!(console, "{text}");
+    }
 }
 
 /// Once a minute after starting and then daily, lets update.ps1 look for a newer version.  Only an installed copy
@@ -315,6 +493,29 @@ fn main() {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // The list of folders Claude may start runs in is changed here, by a person, and nowhere else.
+    let after = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+    };
+    if wanted("--allowed") {
+        say(&control::list_allowed(&data_folder()));
+        return;
+    }
+    for (flag, adding) in [("--allow", true), ("--disallow", false)] {
+        if wanted(flag) {
+            let result = match after(flag) {
+                Some(folder) if adding => {
+                    control::allow(&data_folder(), folder, wanted("--any-command"))
+                }
+                Some(folder) => control::disallow(&data_folder(), folder),
+                None => Err(format!("Usage: spine {flag} \"C:\\your\\project\"")),
+            };
+            say(&result.unwrap_or_else(|e| e));
+            return;
+        }
+    }
     if wanted("--connect-claude") || wanted("--disconnect-claude") {
         let here = std::env::current_exe()
             .ok()
@@ -335,11 +536,6 @@ fn main() {
             .position(|a| a == "--task")
             .and_then(|i| args.get(i + 1))
             .cloned();
-        let after = |flag: &str| {
-            args.iter()
-                .position(|a| a == flag)
-                .and_then(|i| args.get(i + 1))
-        };
         let place = after("--place").and_then(|p| p.parse().ok()).unwrap_or(0);
         let name = after("--name").cloned();
         window::run(
@@ -444,15 +640,18 @@ fn main() {
         std::thread::spawn(move || update_loop(&updates));
     }
     let started = now();
+    let token = Arc::new(control::write_token(&shared.lock().paths.data));
     for stream in listener.incoming().flatten() {
+        not_inherited(&stream);
         if OPEN.load(Ordering::SeqCst) >= 32 {
             continue;
         }
         OPEN.fetch_add(1, Ordering::SeqCst);
         let shared = Arc::clone(&shared);
+        let token = Arc::clone(&token);
         std::thread::spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serve(stream, &shared, port, started)
+                serve(stream, &shared, port, started, &token)
             }));
             OPEN.fetch_sub(1, Ordering::SeqCst);
         });

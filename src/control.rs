@@ -1,0 +1,1091 @@
+// Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
+// Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
+
+//! Letting Claude start and stop runs without a click.  Everything here is a gate or a bookkeeping rule: which folders
+//! may start runs (only ones a person allowed), who may ask (a token only this user can read), how many at once, and
+//! which processes Spine started and may therefore end.  The list of allowed folders is edited only from the command
+//! line (`spine --allow`), never by the connector or the HTTP interface, so a client cannot give itself access.
+
+use crate::service::Shared;
+use monitor_core::history::read_text;
+use monitor_core::text::{clean_names, cut};
+use monitor_core::win::Process;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::os::windows::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const NO_WINDOW: u32 = 0x0800_0000;
+/// The control interface this build speaks.  `/health` reports it, so an older monitor can be told apart.
+pub const LEVEL: u32 = 1;
+/// Runs started this way at once, and starts per minute.
+pub const MOST_LIVE: usize = 3;
+pub const MOST_PER_MINUTE: usize = 20;
+/// A start that has not shown a process yet is still believed this long.
+const STARTING: f64 = 20.0;
+
+// ---- who may start what ------------------------------------------------------------------------------------------
+
+/// One allowed folder.  `any_command`: a raw command may run there, not only the project's trusted profiles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Allowed {
+    pub root: PathBuf,
+    pub any_command: bool,
+}
+
+pub fn read_allowed(data: &Path) -> Vec<Allowed> {
+    let config: Value = read_text(&data.join("config.json"))
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    config["allowed_folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| match entry {
+            Value::String(path) => Some((path.as_str(), false)),
+            Value::Object(_) => Some((
+                entry["path"].as_str()?,
+                entry["any_command"].as_bool().unwrap_or(false),
+            )),
+            _ => None,
+        })
+        .map(|(path, any_command)| Allowed {
+            root: PathBuf::from(path),
+            any_command,
+        })
+        .collect()
+}
+
+/// A folder as it really is: no `..`, links and junctions followed, 8.3 names spelled out, drive letter paths only.
+pub fn canonical_folder(raw: &str) -> Result<PathBuf, &'static str> {
+    if raw.is_empty() || raw.len() > 1000 || raw.chars().any(char::is_control) {
+        return Err("bad_folder");
+    }
+    let found = std::fs::canonicalize(raw).map_err(|_| "no_such_folder")?;
+    let text = found.to_string_lossy().into_owned();
+    // `\\?\C:\x` is how Windows spells a plain drive path after canonicalising; `\\?\UNC\..` and `\\.\..` are not drives.
+    let plain = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let bytes = plain.as_bytes();
+    if !(bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\')
+    {
+        return Err("bad_folder");
+    }
+    let found = PathBuf::from(plain);
+    found.is_dir().then_some(found).ok_or("no_such_folder")
+}
+
+fn parts(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_string_lossy().to_lowercase()),
+            Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `path` is `root` or sits inside it, compared by whole folder names: `C:\proj` does not cover `C:\proj-evil`.
+pub fn under(root: &Path, path: &Path) -> bool {
+    let (root, path) = (parts(root), parts(path));
+    !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
+}
+
+/// Whether a run may start in `folder` (already canonical).  `raw`: with a command of its own, not a profile.
+pub fn authorize(allowed: &[Allowed], folder: &Path, raw: bool) -> Result<(), &'static str> {
+    let mut seen = false;
+    for entry in allowed {
+        // The root is made canonical too, so a junction used as the allowed root still covers what it leads to.
+        let root =
+            canonical_folder(&entry.root.to_string_lossy()).unwrap_or_else(|_| entry.root.clone());
+        if under(&root, folder) {
+            seen = true;
+            if !raw || entry.any_command {
+                return Ok(());
+            }
+        }
+    }
+    Err(if seen {
+        "raw_command_not_allowed"
+    } else {
+        "folder_not_allowed"
+    })
+}
+
+/// A profile is a name the project's `.spine.json` gives to a command.
+pub fn valid_profile(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// The command as an argument list, never a shell string.
+pub fn valid_argv(argv: &Value) -> Option<Vec<String>> {
+    let list = argv.as_array()?;
+    if list.is_empty() || list.len() > 64 {
+        return None;
+    }
+    let out: Vec<String> = list
+        .iter()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect();
+    let fine = out.len() == list.len()
+        && !out[0].trim().is_empty()
+        && out.iter().all(|a| a.len() <= 4000 && !a.contains('\0'));
+    fine.then_some(out)
+}
+
+/// What a window and its banner say: the thread, then the job, in plain words, however long Claude made them.
+pub fn plain_title(title: &str, job: &str) -> String {
+    let tidy = |s: &str| {
+        let one: String = s
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        clean_names(
+            one.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .as_str(),
+        )
+    };
+    let (title, job) = (tidy(title), tidy(job));
+    let joined = match (title.is_empty(), job.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => title,
+        (true, false) => job,
+        (false, false) => format!("{title} \u{b7} {job}"),
+    };
+    cut(&joined, 60).to_string()
+}
+
+// ---- the allowed list, edited from the command line only ---------------------------------------------------------
+
+fn edit_config(data: &Path, change: impl FnOnce(&mut Vec<Value>)) -> Result<(), String> {
+    let file = data.join("config.json");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let mut config: Value = if text.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(text)
+            .map_err(|_| "config.json is not valid JSON; left as it was.".to_string())?
+    };
+    let root = config
+        .as_object_mut()
+        .ok_or("config.json is not an object; left as it was.")?;
+    let mut list = root
+        .get("allowed_folders")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    change(&mut list);
+    root.insert("allowed_folders".into(), Value::Array(list));
+    std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    let side = data.join("config.json.new");
+    std::fs::write(
+        &side,
+        serde_json::to_string_pretty(&config).unwrap_or_default(),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::rename(&side, &file).map_err(|e| e.to_string())
+}
+
+/// `spine --allow FOLDER [--any-command]`.
+pub fn allow(data: &Path, folder: &str, any_command: bool) -> Result<String, String> {
+    let real =
+        canonical_folder(folder).map_err(|e| format!("Not an existing local folder ({e})."))?;
+    let shown = real.to_string_lossy().into_owned();
+    edit_config(data, |list| {
+        list.retain(|e| {
+            let path = e.as_str().or_else(|| e["path"].as_str()).unwrap_or("");
+            !path.eq_ignore_ascii_case(&shown)
+        });
+        list.push(if any_command {
+            json!({"path": shown, "any_command": true})
+        } else {
+            json!({"path": shown})
+        });
+    })?;
+    Ok(format!(
+        "Allowed {shown} ({}).",
+        if any_command {
+            "any command"
+        } else {
+            "profiles from .spine.json only"
+        }
+    ))
+}
+
+/// `spine --disallow FOLDER`.
+pub fn disallow(data: &Path, folder: &str) -> Result<String, String> {
+    let target = canonical_folder(folder)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| folder.to_string());
+    let mut removed = 0;
+    edit_config(data, |list| {
+        let before = list.len();
+        list.retain(|e| {
+            let path = e.as_str().or_else(|| e["path"].as_str()).unwrap_or("");
+            !path.eq_ignore_ascii_case(&target)
+        });
+        removed = before - list.len();
+    })?;
+    Ok(if removed > 0 {
+        format!("Removed {target}.")
+    } else {
+        "That folder was not on the list.".into()
+    })
+}
+
+pub fn list_allowed(data: &Path) -> String {
+    let all = read_allowed(data);
+    if all.is_empty() {
+        return "No folders allowed. Claude cannot start runs until you run: spine --allow \"C:\\your\\project\"".into();
+    }
+    all.iter()
+        .map(|a| {
+            format!(
+                "{}  ({})",
+                a.root.display(),
+                if a.any_command {
+                    "any command"
+                } else {
+                    "profiles only"
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ---- who may ask --------------------------------------------------------------------------------------------------
+
+/// 32 random hex characters.  `RandomState` is seeded by the operating system for every use.
+pub fn make_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    (0..2)
+        .map(|_| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            );
+            h.write_u32(std::process::id());
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+pub fn token_file(data: &Path) -> PathBuf {
+    data.join("control.token")
+}
+
+/// Written when the monitor starts; whoever can read the user's data folder can use the control interface.
+pub fn write_token(data: &Path) -> String {
+    let token = make_token();
+    let _ = std::fs::create_dir_all(data);
+    let _ = std::fs::write(token_file(data), &token);
+    token
+}
+
+pub fn read_token(data: &Path) -> String {
+    std::fs::read_to_string(token_file(data))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Same length of work whatever the text, so the token cannot be found out letter by letter.
+pub fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(1));
+    }
+    diff == 0
+}
+
+// ---- what Spine started ------------------------------------------------------------------------------------------
+
+/// One run Spine started: its number (16 hex digits, also the end of its log's name), its wrapper process, and what it was.
+#[derive(Clone, Debug, Default)]
+pub struct Started {
+    pub id: String,
+    pub pid: u32,
+    /// When that process began, to tell it from a later process that reused the number.
+    pub created: f64,
+    /// A hash of folder and command: asking again for the same thing finds this one.
+    pub key: u64,
+    pub request: String,
+    pub at: f64,
+    pub window: bool,
+    pub cancelled: bool,
+}
+
+pub fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The same folder (any spelling of it) and the same command are the same request.
+pub fn request_key(folder: &Path, what: &str) -> u64 {
+    fnv(&format!(
+        "{}|{what}",
+        folder.to_string_lossy().to_lowercase()
+    ))
+}
+
+pub enum Reserved {
+    Existing(String),
+    Refused(&'static str),
+    New(String),
+}
+
+#[derive(Default)]
+pub struct Control {
+    data: PathBuf,
+    pub table: Vec<Started>,
+    /// Names Claude gave a run's window and banner, by run id.
+    pub labels: HashMap<String, String>,
+    recent: Vec<f64>,
+}
+
+fn alive(entry: &Started, now: f64) -> bool {
+    if entry.pid == 0 {
+        return now - entry.at < STARTING;
+    }
+    // A negative start time says the process had already ended when it was noted: its number may belong to another now.
+    entry.created > 0.0
+        && Process::query(entry.pid)
+            .is_some_and(|p| p.alive() && (p.usage().created - entry.created).abs() < 3.0)
+}
+
+fn new_id() -> String {
+    make_token()[..16].to_string()
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()) && id == id.to_lowercase()
+}
+
+impl Control {
+    pub fn load(data: &Path) -> Self {
+        let table = read_text(&data.join("started.json"))
+            .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| {
+                Some(Started {
+                    id: e["id"].as_str().filter(|i| valid_id(i))?.to_string(),
+                    pid: e["pid"].as_u64()? as u32,
+                    created: e["created"].as_f64().unwrap_or(0.0),
+                    key: e["key"].as_u64().unwrap_or(0),
+                    request: e["request"].as_str().unwrap_or("").to_string(),
+                    at: e["at"].as_f64().unwrap_or(0.0),
+                    window: e["window"].as_bool().unwrap_or(false),
+                    cancelled: e["cancelled"].as_bool().unwrap_or(false),
+                })
+            })
+            .collect();
+        Control {
+            data: data.to_path_buf(),
+            table,
+            ..Default::default()
+        }
+    }
+
+    fn save(&self) {
+        let list: Vec<Value> = self
+            .table
+            .iter()
+            .map(|s| {
+                json!({"id": s.id, "pid": s.pid, "created": s.created, "key": s.key, "request": s.request,
+                       "at": s.at, "window": s.window, "cancelled": s.cancelled})
+            })
+            .collect();
+        let _ = std::fs::create_dir_all(&self.data);
+        let _ = std::fs::write(self.data.join("started.json"), json!(list).to_string());
+    }
+
+    /// The window that was asked for has been opened (or never could be).
+    pub fn window_done(&mut self, id: &str) {
+        if let Some(s) = self.table.iter_mut().find(|s| s.id == id) {
+            s.window = false;
+        }
+        self.save();
+    }
+
+    pub fn entry(&self, id: &str) -> Option<&Started> {
+        self.table.iter().find(|s| s.id == id)
+    }
+
+    pub fn live(&self, now: f64) -> Vec<&Started> {
+        self.table
+            .iter()
+            .filter(|s| !s.cancelled && alive(s, now))
+            .collect()
+    }
+
+    /// Decides at once whether a request may start, and notes it so a second identical one finds it.
+    pub fn reserve(&mut self, key: u64, request: &str, window: bool, now: f64) -> Reserved {
+        // Asking again, with the same request id or for the same thing already running, is not a second run.
+        let same = |s: &&Started| {
+            !s.cancelled
+                && alive(s, now)
+                && ((!request.is_empty() && s.request == request) || s.key == key)
+        };
+        if let Some(found) = self.table.iter().find(same) {
+            return Reserved::Existing(found.id.clone());
+        }
+        if !request.is_empty() {
+            if let Some(old) = self
+                .table
+                .iter()
+                .find(|s| s.request == request && now - s.at < 600.0 && !s.cancelled)
+            {
+                return Reserved::Existing(old.id.clone());
+            }
+        }
+        self.recent.retain(|t| now - t < 60.0);
+        if self.live(now).len() >= MOST_LIVE {
+            return Reserved::Refused("too_many_runs");
+        }
+        if self.recent.len() >= MOST_PER_MINUTE {
+            return Reserved::Refused("too_fast");
+        }
+        self.recent.push(now);
+        let id = new_id();
+        self.table.push(Started {
+            id: id.clone(),
+            key,
+            request: request.to_string(),
+            at: now,
+            window,
+            ..Default::default()
+        });
+        if self.table.len() > 60 {
+            let extra = self.table.len() - 60;
+            self.table.drain(..extra);
+        }
+        Reserved::New(id)
+    }
+
+    pub fn commit(&mut self, id: &str, pid: u32) {
+        let created = Process::query(pid)
+            .filter(Process::alive)
+            .map_or(-1.0, |p| p.usage().created);
+        if let Some(s) = self.table.iter_mut().find(|s| s.id == id) {
+            s.pid = pid;
+            s.created = created;
+        }
+        self.save();
+    }
+
+    /// The start did not happen: forget it, and let it not count against the rate.
+    pub fn forget(&mut self, id: &str) {
+        self.table.retain(|s| s.id != id);
+        self.recent.pop();
+        self.save();
+    }
+
+    /// Ends the run's wrapper and everything it started.  Only a process Spine itself started, and only the one that
+    /// is still the same process: a number that has since been reused is left alone.
+    pub fn stop(&mut self, id: &str, now: f64) -> &'static str {
+        let Some(at) = self.table.iter().position(|s| s.id == id) else {
+            return "unknown";
+        };
+        let entry = self.table[at].clone();
+        if entry.cancelled || !alive(&entry, now) {
+            return "not_running";
+        }
+        if entry.pid != 0 {
+            end_tree(entry.pid);
+            for _ in 0..20 {
+                if !alive(&entry, now) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.table[at].cancelled = true;
+        self.save();
+        "stopped"
+    }
+
+    /// Everything the connector shows about what Spine started, newest first.
+    pub fn started_json(&self, now: f64) -> Vec<Value> {
+        self.table
+            .iter()
+            .rev()
+            .take(12)
+            .map(|s| json!({"run": s.id, "alive": !s.cancelled && alive(s, now), "cancelled": s.cancelled}))
+            .collect()
+    }
+}
+
+// ---- one request, from checking to started -------------------------------------------------------------------------
+
+fn refuse(why: &str) -> Value {
+    json!({"ok": false, "error": why})
+}
+
+/// `POST /run/start`: checks the folder and the command, starts the run apart from Spine, and answers at once.
+pub fn start_run(shared: &Shared, port: u16, p: &HashMap<String, String>) -> Value {
+    let text = |k: &str| p.get(k).map_or("", String::as_str);
+    let data = shared.lock().paths.data.clone();
+    let folder = match canonical_folder(text("folder")) {
+        Ok(f) => f,
+        Err(why) => return refuse(why),
+    };
+    let profile = Some(text("profile")).filter(|n| !n.is_empty());
+    let argv = if text("argv").is_empty() {
+        None
+    } else {
+        match serde_json::from_str::<Value>(text("argv"))
+            .ok()
+            .and_then(|v| valid_argv(&v))
+        {
+            Some(list) => Some(list),
+            None => return refuse("bad_command"),
+        }
+    };
+    if profile.is_some() == argv.is_some() {
+        return refuse("give_a_profile_or_a_command");
+    }
+    if profile.is_some_and(|n| !valid_profile(n)) {
+        return refuse("bad_profile");
+    }
+    if let Err(why) = authorize(&read_allowed(&data), &folder, argv.is_some()) {
+        return refuse(why);
+    }
+    let what = profile.map_or_else(
+        || {
+            format!(
+                "argv:{}",
+                argv.iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\u{1f}")
+            )
+        },
+        |n| format!("profile:{n}"),
+    );
+    let key = request_key(&folder, &what);
+    let window = text("window") != "0";
+    let request: String = text("request")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
+        .take(64)
+        .collect();
+    let reserved = shared
+        .lock()
+        .control
+        .reserve(key, &request, window, monitor_core::text::now());
+    let id = match reserved {
+        Reserved::Existing(id) => {
+            let mut said = shared.lock().run_brief(&id);
+            said["ok"] = json!(true);
+            said["already"] = json!(true);
+            return said;
+        }
+        Reserved::Refused(why) => return refuse(why),
+        Reserved::New(id) => id,
+    };
+    let title = plain_title(text("title"), text("job"));
+    let session: String = text("session")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(80)
+        .collect();
+    let launched = launch(&Launch {
+        data: &data,
+        port,
+        folder: &folder,
+        id: &id,
+        profile,
+        argv: argv.as_deref().unwrap_or(&[]),
+        title: &title,
+        session: &session,
+    });
+    match launched {
+        Ok(pid) => {
+            {
+                let mut monitor = shared.lock();
+                monitor.control.commit(&id, pid);
+                if !title.is_empty() {
+                    monitor.control.labels.insert(id.clone(), title);
+                }
+            }
+            shared.push();
+            json!({"ok": true, "run": id, "state": "starting", "window": window})
+        }
+        Err(why) => {
+            shared.lock().control.forget(&id);
+            refuse(&why)
+        }
+    }
+}
+
+// ---- starting the wrapper ---------------------------------------------------------------------------------------
+
+fn kill(pid: u32, with_children: bool) {
+    let mut command = Command::new("taskkill");
+    command.args(["/PID", &pid.to_string(), "/F"]);
+    if with_children {
+        command.arg("/T");
+    }
+    let _ = command
+        .creation_flags(NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// `root` and everything under it, as (pid, program name).
+fn family(root: u32) -> Vec<(u32, String)> {
+    let all = monitor_core::win::processes();
+    let mut found = vec![root];
+    let mut i = 0;
+    while i < found.len() {
+        let at = found[i];
+        let kids: Vec<u32> = all
+            .iter()
+            .filter(|p| p.1 == at && !found.contains(&p.0))
+            .map(|p| p.0)
+            .collect();
+        found.extend(kids);
+        i += 1;
+    }
+    all.into_iter()
+        .filter(|p| found.contains(&p.0))
+        .map(|p| (p.0, p.2))
+        .collect()
+}
+
+/// Ends a process and what it started.  Children whose parent went first lose the link, so the family is written
+/// down before anything is ended, and whatever of it is still there afterwards (the same program under the same
+/// number) is ended too.
+fn end_tree(root: u32) {
+    let before = family(root);
+    kill(root, true);
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = monitor_core::win::processes();
+        let left: Vec<u32> = before
+            .iter()
+            .filter(|(pid, name)| now.iter().any(|p| p.0 == *pid && p.2 == *name))
+            .map(|(pid, _)| *pid)
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        left.into_iter().for_each(|pid| kill(pid, false));
+    }
+}
+
+/// Python for check.py.  The Microsoft Store stub in WindowsApps is not Python and would open the Store.
+pub fn find_python() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|dir| !dir.to_string_lossy().to_lowercase().contains("windowsapps"))
+        .flat_map(|dir| ["python.exe", "py.exe"].map(|n| dir.join(n)))
+        .find(|p| p.is_file())
+}
+
+/// check.py: beside the program when installed, else two folders up from `target\release` (a build from source).
+pub fn find_check() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("SPINE_CHECK")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let here = exe.parent()?;
+    [
+        here.join("check.py"),
+        here.join("..").join("..").join("check.py"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+pub struct Launch<'a> {
+    pub data: &'a Path,
+    pub port: u16,
+    pub folder: &'a Path,
+    pub id: &'a str,
+    /// A profile name, or a command as an argument list.
+    pub profile: Option<&'a str>,
+    pub argv: &'a [String],
+    pub title: &'a str,
+    /// The Claude session asking, so the run belongs to its task; none for a run of its own.
+    pub session: &'a str,
+}
+
+/// Runs `check.py start`, which checks the profile is trusted, starts the real run apart from this process and says
+/// so.  Returns the wrapper's process number, or the reason it could not start.
+pub fn launch(l: &Launch) -> Result<u32, String> {
+    let python = find_python().ok_or("python_not_found")?;
+    let check = find_check().ok_or("check_py_not_found")?;
+    let mut command = Command::new(python);
+    command
+        .arg(check)
+        .arg("start")
+        .arg("--in")
+        .arg(l.folder)
+        .args(["--id", l.id]);
+    if !l.title.is_empty() {
+        command.args(["--title", l.title]);
+    }
+    match l.profile {
+        Some(name) => command.args(["--profile", name]),
+        None => command.arg("--").args(l.argv),
+    };
+    let mut child = command
+        .env("SPINE_DATA", l.data)
+        .env("SPINE_PORT", l.port.to_string())
+        .env("PYTHONIOENCODING", "utf-8")
+        // This monitor may have been started by some other Claude session: its number is not this run's.
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .envs(
+            Some(l.session)
+                .filter(|s| !s.is_empty())
+                .map(|s| ("CLAUDE_CODE_SESSION_ID", s)),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .map_err(|_| "python_not_found".to_string())?;
+    let mut out = child.stdout.take().ok_or("start_failed")?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut out, &mut text);
+        let _ = send.send(text);
+    });
+    let Ok(text) = receive.recv_timeout(Duration::from_secs(8)) else {
+        let _ = child.kill();
+        return Err("start_timeout".into());
+    };
+    let _ = child.wait();
+    let said: Value = text
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str(l).ok())
+        .unwrap_or_default();
+    if said["ok"] == true {
+        said["pid"]
+            .as_u64()
+            .map(|p| p as u32)
+            .ok_or_else(|| "start_failed".to_string())
+    } else {
+        Err(said["error"]
+            .as_str()
+            .filter(|e| e.len() < 40 && e.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .unwrap_or("start_failed")
+            .to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spine-control-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_sibling_with_the_same_start_is_not_inside() {
+        assert!(under(Path::new(r"C:\proj"), Path::new(r"C:\proj\sub\deep")));
+        assert!(under(Path::new(r"C:\PROJ"), Path::new(r"c:\proj")));
+        assert!(!under(Path::new(r"C:\proj"), Path::new(r"C:\proj-evil")));
+        assert!(!under(Path::new(r"C:\proj"), Path::new(r"C:\other")));
+        assert!(!under(Path::new(""), Path::new(r"C:\anything")));
+    }
+
+    #[test]
+    fn only_allowed_folders_may_start_and_raw_commands_need_their_own_yes() {
+        let base = temp("allow");
+        let (ok, plain, other) = (base.join("ok"), base.join("ok-sibling"), base.join("other"));
+        for d in [&ok, &plain, &other, &ok.join("sub")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let list = vec![
+            Allowed {
+                root: ok.clone(),
+                any_command: false,
+            },
+            Allowed {
+                root: plain.clone(),
+                any_command: true,
+            },
+        ];
+        let canon = |p: &Path| canonical_folder(&p.to_string_lossy()).unwrap();
+        assert_eq!(authorize(&list, &canon(&ok), false), Ok(()));
+        assert_eq!(authorize(&list, &canon(&ok.join("sub")), false), Ok(()));
+        assert_eq!(
+            authorize(&list, &canon(&ok), true),
+            Err("raw_command_not_allowed")
+        );
+        assert_eq!(authorize(&list, &canon(&plain), true), Ok(()));
+        assert_eq!(
+            authorize(&list, &canon(&other), false),
+            Err("folder_not_allowed")
+        );
+        assert_eq!(
+            authorize(&[], &canon(&ok), false),
+            Err("folder_not_allowed")
+        );
+        // `..` is resolved before the check, so it cannot climb out.
+        let climbing = format!("{}\\..\\other", ok.display());
+        assert_eq!(
+            authorize(&list, &canonical_folder(&climbing).unwrap(), false),
+            Err("folder_not_allowed")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bad_folders_are_refused_before_anything_else() {
+        for bad in [
+            "",
+            r"\\server\share\x",
+            r"\\?\UNC\server\share",
+            "relative\\dir",
+            "C:\\a\u{0}b",
+            "C:\\no\\such\\folder\\anywhere",
+        ] {
+            assert!(canonical_folder(bad).is_err(), "{bad:?}");
+        }
+        assert!(canonical_folder(&std::env::temp_dir().to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn a_junction_out_of_the_allowed_folder_does_not_lead_outside() {
+        let base = temp("junction");
+        let (inside, outside) = (base.join("inside"), base.join("outside"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let link = inside.join("escape");
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .creation_flags(NO_WINDOW)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J should work without rights");
+        let list = vec![Allowed {
+            root: inside.clone(),
+            any_command: false,
+        }];
+        let through = canonical_folder(&link.to_string_lossy()).unwrap();
+        assert_eq!(authorize(&list, &through, false), Err("folder_not_allowed"));
+        let _ = Command::new("cmd")
+            .args(["/C", "rmdir"])
+            .arg(&link)
+            .creation_flags(NO_WINDOW)
+            .status();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_list_is_edited_by_command_line_and_keeps_other_settings() {
+        let data = temp("config");
+        let folder = temp("config-folder");
+        std::fs::write(
+            data.join("config.json"),
+            r#"{"port": 8770, "hide_words": ["x"]}"#,
+        )
+        .unwrap();
+        allow(&data, &folder.to_string_lossy(), false).unwrap();
+        allow(&data, &folder.to_string_lossy(), true).unwrap(); // again: replaces, no duplicate
+        let all = read_allowed(&data);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].any_command);
+        let config: Value =
+            serde_json::from_str(&std::fs::read_to_string(data.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(config["port"], 8770);
+        assert_eq!(config["hide_words"][0], "x");
+        assert!(disallow(&data, &folder.to_string_lossy())
+            .unwrap()
+            .starts_with("Removed"));
+        assert!(read_allowed(&data).is_empty());
+        assert!(disallow(&data, &folder.to_string_lossy())
+            .unwrap()
+            .contains("not on the list"));
+        // A broken config is never overwritten.
+        std::fs::write(data.join("config.json"), "{not json").unwrap();
+        assert!(allow(&data, &folder.to_string_lossy(), false).is_err());
+        assert_eq!(
+            std::fs::read_to_string(data.join("config.json")).unwrap(),
+            "{not json"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn names_commands_and_titles_are_checked() {
+        assert!(valid_profile("full") && valid_profile("unit-tests_2.0"));
+        assert!(
+            !valid_profile("")
+                && !valid_profile("a b")
+                && !valid_profile("x;y")
+                && !valid_profile(&"a".repeat(41))
+        );
+        assert_eq!(
+            valid_argv(&json!(["cargo", "test"])),
+            Some(vec!["cargo".into(), "test".into()])
+        );
+        for bad in [
+            json!([]),
+            json!("cargo test"),
+            json!(["cargo", 1]),
+            json!([""]),
+            json!(["a\u{0}"]),
+            Value::Null,
+        ] {
+            assert!(valid_argv(&bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            plain_title("Fix Spine bugs", "Building Spine"),
+            "Fix Spine bugs \u{b7} Building Spine"
+        );
+        assert_eq!(plain_title("", "Tests"), "Tests");
+        assert_eq!(plain_title("A\r\nB\t", "  "), "A B");
+        assert_eq!(plain_title(&"x".repeat(100), "y").chars().count(), 60);
+    }
+
+    #[test]
+    fn asking_twice_is_one_run_and_the_caps_hold() {
+        let data = temp("table");
+        let mut control = Control::load(&data);
+        let key = request_key(Path::new(r"C:\Proj"), "full");
+        let Reserved::New(first) = control.reserve(key, "", true, 100.0) else {
+            panic!("first")
+        };
+        // Still starting: the same request is the same run, however it is spelled.
+        let same = request_key(Path::new(r"c:\proj"), "full");
+        assert_eq!(same, key);
+        assert!(
+            matches!(control.reserve(same, "", true, 101.0), Reserved::Existing(id) if id == first)
+        );
+        assert!(matches!(
+            control.reserve(1, "req", true, 101.0),
+            Reserved::New(_)
+        ));
+        assert!(
+            matches!(
+                control.reserve(2, "req", true, 102.0),
+                Reserved::Existing(_)
+            ),
+            "same request id"
+        );
+        assert!(matches!(
+            control.reserve(3, "", true, 103.0),
+            Reserved::New(_)
+        ));
+        assert!(matches!(
+            control.reserve(4, "", true, 104.0),
+            Reserved::Refused("too_many_runs")
+        ));
+        control.forget(&first);
+        assert!(matches!(
+            control.reserve(4, "", true, 105.0),
+            Reserved::New(_)
+        ));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_run_table_survives_a_restart_and_a_dead_process_is_not_stopped_again() {
+        let data = temp("restart");
+        let mut control = Control::load(&data);
+        let Reserved::New(id) = control.reserve(7, "", false, 100.0) else {
+            panic!()
+        };
+        control.commit(&id, 4_000_000); // no such process
+        let again = Control::load(&data);
+        assert_eq!(again.entry(&id).map(|s| s.pid), Some(4_000_000));
+        let mut again = again;
+        assert_eq!(again.stop(&id, 200.0), "not_running");
+        assert_eq!(again.stop("0123456789abcdef", 200.0), "unknown");
+        assert!(again.live(200.0).is_empty());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_process_started_here_is_ended_with_its_children_and_only_by_its_own_number() {
+        let data = temp("kill");
+        let mut control = Control::load(&data);
+        let Reserved::New(id) = control.reserve(9, "", false, 100.0) else {
+            panic!()
+        };
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 > nul"])
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .unwrap();
+        control.commit(&id, child.id());
+        let now = monitor_core::text::now();
+        assert_eq!(control.live(now).len(), 1);
+        assert_eq!(control.stop(&id, now), "stopped");
+        assert!(child.try_wait().unwrap().is_some(), "the process is gone");
+        assert_eq!(
+            control.stop(&id, now),
+            "not_running",
+            "stopping twice is fine"
+        );
+        assert!(control.entry(&id).is_some_and(|s| s.cancelled));
+        // A recorded number that now belongs to another process is not touched.
+        let mut other = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 > nul"])
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let Reserved::New(wrong) = control.reserve(10, "", false, now) else {
+            panic!()
+        };
+        control.commit(&wrong, other.id());
+        if let Some(s) = control.table.iter_mut().find(|s| s.id == wrong) {
+            s.created -= 3600.0; // it says the process began an hour earlier than it did
+        }
+        assert_eq!(control.stop(&wrong, now), "not_running");
+        assert!(other.try_wait().unwrap().is_none(), "left alone");
+        let _ = other.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_token_is_long_different_every_time_and_compared_whole() {
+        let (a, b) = (make_token(), make_token());
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+        assert!(
+            same(&a, &a) && !same(&a, &b) && !same(&a, "") && !same("", &a) && !same(&a, &a[..31])
+        );
+        let data = temp("token");
+        let written = write_token(&data);
+        assert_eq!(read_token(&data), written);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+}

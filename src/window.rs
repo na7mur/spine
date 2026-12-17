@@ -54,6 +54,23 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+/// Where the person last left a task window, kept for the next ones.
+fn remember_spot(data: &std::path::Path, (x, y): (i32, i32)) {
+    let _ = std::fs::write(
+        data.join("window-spot.json"),
+        serde_json::json!({"x": x, "y": y}).to_string(),
+    );
+}
+
+fn saved_spot(data: &std::path::Path) -> Option<(i32, i32)> {
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("window-spot.json")).ok()?).ok()?;
+    Some((
+        i32::try_from(v["x"].as_i64()?).ok()?,
+        i32::try_from(v["y"].as_i64()?).ok()?,
+    ))
+}
+
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
     STATE
         .lock()
@@ -1294,6 +1311,13 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
                 gdi::close(window);
             }
         }
+        // The person finished moving the window: the next task windows open there.
+        0x0232 => {
+            if let (Some(spot), Some(data)) = (gdi::corner(window), with_state(|s| s.data.clone()))
+            {
+                remember_spot(&data, spot);
+            }
+        }
         0x0201 => {
             with_state(|s| {
                 let (x, y) = (
@@ -1390,6 +1414,7 @@ pub fn run(data: PathBuf, another: bool, task: Option<(String, i32, Option<Strin
         over: None,
         close: false,
     });
+    let spot = place.and_then(|_| saved_spot(&data));
     std::thread::spawn(move || poll(data, task));
     let shape = gdi::Shape {
         class: "SpineWindow",
@@ -1399,6 +1424,7 @@ pub fn run(data: PathBuf, another: bool, task: Option<(String, i32, Option<Strin
         bare: false,
         beside: if another { 1 } else { 0 },
         tile: place,
+        at: spot,
     };
     gdi::run(&shape, scale, handle);
 }

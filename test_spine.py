@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +42,60 @@ class Slowness(unittest.TestCase):
         for n, ms in enumerate((3000, 3100, 2900), 1):
             self.run_once(n, ms, 0.5)
         self.assertEqual(self.run_once(4, 3200, 0.5)["status"], "usual")
+
+
+class Profiles(unittest.TestCase):
+    """The named commands Spine starts for Claude: trust is decided here, every time."""
+
+    def setUp(self):
+        check.DATA = Path(tempfile.mkdtemp())
+        self.folder = tempfile.mkdtemp()
+        self.rules = Path(self.folder, ".spine.json")
+
+    def test_a_profile_runs_only_when_trusted_and_only_by_its_name(self):
+        self.rules.write_text('{"full": "echo main", "commands": {"lint": "echo lint"}}', "utf-8")
+        self.assertEqual(check.profile_command(self.folder, "full"), ("", "untrusted_profile"))
+        check.trust(self.folder)
+        self.assertEqual(check.profile_command(self.folder, "full"), ("echo main", ""))
+        self.assertEqual(check.profile_command(self.folder, "lint"), ("echo lint", ""))
+        self.assertEqual(check.profile_command(self.folder, "nope"), ("", "no_such_profile"))
+        self.assertEqual(check.profile_command(self.folder, "commands"), ("", "no_such_profile"))
+        self.rules.write_text('{"full": "echo changed"}', "utf-8")
+        self.assertEqual(check.profile_command(self.folder, "full"), ("", "untrusted_profile"))
+
+    def test_a_missing_or_broken_rule_file_is_said_plainly(self):
+        self.assertEqual(check.profile_command(self.folder, "full"), ("", "no_such_profile"))
+        self.rules.write_text("{not json", "utf-8")
+        self.assertEqual(check.profile_command(self.folder, "full"), ("", "bad_rules_file"))
+        self.rules.write_text('{"full": ""}', "utf-8")
+        self.assertEqual(check.profile_command(self.folder, "full"), ("", "no_such_profile"))
+
+    def test_start_refuses_a_bad_request_and_an_untrusted_file_without_starting_anything(self):
+        import contextlib
+        import io
+
+        def start(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = check.start(list(args))
+            return code, json.loads(out.getvalue())
+
+        self.rules.write_text('{"full": "echo main"}', "utf-8")
+        self.assertEqual(start("--in", self.folder, "--id", "short", "--profile", "full")[1]["error"], "bad_request")
+        self.assertEqual(start("--in", self.folder + "-nope", "--id", "0123456789abcdef", "--profile", "full")[1]["error"], "bad_request")
+        self.assertEqual(start("--in", self.folder, "--id", "0123456789abcdef", "--profile", "full")[1]["error"], "untrusted_profile")
+        self.assertEqual(start("--in", self.folder, "--id", "0123456789abcdef")[1]["error"], "bad_request")
+
+    def test_a_run_named_by_spine_takes_that_number_once(self):
+        os.environ["SPINE_RUN_ID"] = "0123456789abcdef"
+        try:
+            code = check.run_watched(self.folder, [sys.executable, "-c", "print(1)"], "first")
+            logs = list((check.DATA / "runs").glob("*-0123456789abcdef.log"))
+            self.assertEqual((code, len(logs)), (0, 1))
+            check.run_watched(self.folder, [sys.executable, "-c", "print(2)"], "second")
+            self.assertEqual(len(list((check.DATA / "runs").glob("*.log"))), 2, "a reused number never overwrites a log")
+        finally:
+            os.environ.pop("SPINE_RUN_ID", None)
 
 
 class Rules(unittest.TestCase):

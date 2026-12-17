@@ -7,8 +7,32 @@ description: Use for any build, test run, lint or other check that takes more th
 
 # Spine
 
-Spine watches builds on this PC. Its MCP tools are read-only and cost a few hundred tokens a call, far less
-than reading a log.
+Spine watches builds on this PC. Its MCP tools cost a few hundred tokens a call, far less than reading a log.
+The twelve reading tools only read. Seven control tools (below) can start Spine and runs, but only where the user
+has allowed it.
+
+## Run it for the user, with no clicks (Spine 0.8.0 and later)
+
+Prefer this to typing `check.py run` by hand: Spine starts the run itself, watched, with its window on screen, and you
+get one short answer instead of a log.
+
+1. `run_start` with `folder`, `profile` (a name from the project's `.spine.json`: `full`, or a key under `commands`),
+   `title` (the thread or task in plain words) and `job` (what is running, in plain words). **Never put a raw command
+   in `title` or `job`:** they are what the user reads on screen. It returns a `run` id at once.
+2. `run_wait` with that `run`. It blocks until the first error, a stall or the end, then answers in a few lines
+   (`state`, `exit`, `error.why`, `error.lines`). `woke: "timeout"` means nothing new: call it again. Never loop on
+   `tasks`.
+3. React to the first error. `run_stop` ends a run you started (safe to repeat). `label` renames the window as the work
+   changes. `window` with `open`, `focus` or `close` and a run id (or `main`) manages windows; `focus` never takes the
+   keyboard.
+4. `service` with `status`, `start`, `stop`, `restart`. Start works when Spine is not running. After `stop` Spine stays
+   stopped until you call `start` yourself, and every other tool answers `error: stopped`. `stop` and `restart`
+   refuse (`busy`) while runs are going unless `force` is true: do not force it without the user's say-so.
+5. Asking again for the same run returns the same run (`already: true`), so a repeat is harmless.
+
+If `run_start` answers `folder_not_allowed`, `raw_command_not_allowed` or `untrusted_profile`, stop and tell the user
+what the `hint` says: only they can allow a folder (`spine --allow "<folder>"`, add `--any-command` for raw commands)
+or trust the rule file. You cannot and must not work around it. `update_needed` means Spine itself needs updating.
 
 ## Start a run so it is watched
 
@@ -60,6 +84,8 @@ without asking the user:
 | Everything that went wrong, warnings too | `run_errors` |
 | Why it is slow or looks stuck | `slow_spots` |
 | Did this pass before, and how long does it take | `runs_history` |
+| Start a run, wait for its result, stop it | `run_start`, `run_wait`, `run_stop` |
+| What is running, which windows are up | `tasks` |
 
 ## Use it well
 

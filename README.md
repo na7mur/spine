@@ -108,8 +108,25 @@ for the files too and they are saved as a separate zip. Nothing is uploaded.
 
 For another MCP client, add `spine.exe --mcp` as a stdio server and give it `skill/spine/SKILL.md` as instructions.
 
-The server runs no commands; the only things it writes are Spine's own watch list and fix notes. Because the client may be someone else's service, it removes paths, file and test names,
-tokens, e-mail addresses, your user name, your `hide_words` and quoted source lines before answering. This is pattern
+The twelve reading tools run no commands and write only Spine's own watch list and fix notes.
+
+**Claude can run Spine for you (0.8.0):** seven more tools let Claude start and stop Spine itself, start a build or test
+run and wait for its result in one call, stop it, rename its window and open, raise or close windows. All of it is
+off until *you* allow a folder, once, from a command line:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Spine\spine.exe" --allow "C:\code\my-project"
+```
+
+Claude can then start only the named commands in that project's trusted `.spine.json` (`full`, or the keys under
+`commands`). To let it run any command in a folder, add `--any-command`. `--disallow` removes a folder and `--allowed`
+lists them. Claude cannot change this list: only you can, here. At most three runs go at once, Spine itself never
+deletes a file (a command you allow runs as you, so allow only what you trust), and the interface answers only programs
+on this PC that can read your Spine data folder. After you press Stop, Spine stays stopped until Claude calls the
+service tool's `start`.
+
+Because the client may be someone else's service, every answer has paths, file and test names, tokens, e-mail
+addresses, your user name, your `hide_words` and quoted source lines taken out. This is pattern
 matching, so treat it as a safety net, not a guarantee.
 
 Plain HTTP works too: `GET http://127.0.0.1:8765/help` (or the port in the `port` file). HTTP answers are not scrubbed
@@ -166,7 +183,9 @@ It prints only the outcome, and the window shows the run live. The same `--name`
 log. Exit code 0 is still shown as **Not proven** when no tests ran, fewer reported than were collected, a test failed
 but the script hid it, a Rust test program quit early, or `resume` ran only the unfinished part. A killed run is
 **Ended**, never Passed. The first time a project's `.spine.json` is used (and after it changes), allow its commands with
-`check.py trust --in <folder>`.
+`check.py trust --in <folder>`. The same file names the commands Claude may start for you
+(`{"full": "npm test", "commands": {"lint": "npm run lint"}}`: `full` is the main one, the keys under `commands` are the
+rest), so they are trusted the same way.
 
 `python check.py` shows where things stand; `python check.py wait` returns the moment an error or a stall shows up.
 

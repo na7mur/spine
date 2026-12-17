@@ -201,6 +201,31 @@ impl Windows {
         self.places.remove(key);
     }
 
+    /// Whether this task's window is up (or just asked for).
+    pub fn is_live(&self, key: &str) -> bool {
+        self.live.contains_key(key)
+    }
+
+    /// Asked for by name (Claude, through the connector): a task the user closed earlier may open again, and the
+    /// window goes to the place the user last left one, else the first free place.  Returns that place.
+    pub fn open_now(&mut self, key: &str, now: f64) -> usize {
+        self.closed.retain(|c| c != key);
+        let place = (0..)
+            .find(|i| !self.places.values().any(|p| p == i))
+            .unwrap_or(0);
+        self.places.insert(key.to_string(), place);
+        self.live.insert(key.to_string(), now + 15.0);
+        place
+    }
+
+    /// Closed by name: it stays closed, like one the user closed, until it is asked for again.
+    pub fn close_now(&mut self, key: &str) {
+        self.ended(key);
+        if !self.closed.iter().any(|c| c == key) {
+            self.closed.push(key.to_string());
+        }
+    }
+
     /// The tasks to open windows for now, each with a free place, and whether `closed` gained one.
     pub fn tick(&mut self, tasks: &[Value], now: f64) -> (Vec<(String, usize)>, bool) {
         // After a sleep or a stall nobody has had a chance to ask: that closes nothing.
@@ -304,6 +329,25 @@ mod tests {
         many.reverse();
         assign(&mut many, &mut given);
         assert_eq!(many[2]["colour"], first, "and kept");
+    }
+
+    #[test]
+    fn a_window_asked_for_by_name_opens_again_and_one_closed_by_name_stays_closed() {
+        let tasks = [json!({"key": "a", "state": "active"})];
+        let mut w = Windows::new(vec!["a".to_string()]);
+        assert!(!w.is_live("a"));
+        assert_eq!(w.open_now("a", 10.0), 0);
+        assert!(w.is_live("a") && w.closed.is_empty());
+        assert_eq!(w.open_now("b", 10.0), 1, "the next free place");
+        w.close_now("a");
+        w.close_now("a");
+        assert!(!w.is_live("a"));
+        assert_eq!(w.closed, ["a"], "once");
+        assert!(w.tick(&tasks, 100.0).0.is_empty());
+        assert!(
+            w.tick(&tasks, 120.0).0.is_empty(),
+            "closed by name stays closed"
+        );
     }
 
     #[test]

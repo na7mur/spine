@@ -1,6 +1,6 @@
 # Accessibility
 
-We want Spine to be usable by everyone. This says honestly where it stands (version 0.7.1, Windows).
+We want Spine to be usable by everyone. This says honestly where it stands (version 0.8.0, Windows).
 
 ## What helps today
 

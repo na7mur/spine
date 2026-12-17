@@ -1,9 +1,11 @@
 // Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 //! What runs are being watched, what looks wrong, and what the API says.
+use crate::control::{self, Control};
 use crate::jobs::Jobs;
 use crate::procs::{Sample, Watcher};
 use crate::tasks::{self, RunFacts, Windows};
+use monitor_core::gdi;
 use monitor_core::history::{read_text, History};
 use monitor_core::incidents::{append, Incidents};
 use monitor_core::run::{Problem, Run, State as RunState};
@@ -232,6 +234,10 @@ pub struct Monitor {
     pub auto_windows: bool,
     /// What the update check found, waiting for the user's yes.
     pub update: Option<String>,
+    /// Runs Spine started for a connector, the names it gave them, and the windows it opened.
+    pub control: Control,
+    /// The title of each task window Spine opened, to find it again.
+    window_titles: BTreeMap<String, String>,
 }
 
 pub struct Shared {
@@ -261,15 +267,24 @@ impl Shared {
 
     /// Waits up to 15 s for something newer than `seen`.
     pub fn wait(&self, seen: u64) -> u64 {
+        self.wait_for(seen, Duration::from_secs(15))
+    }
+
+    /// Waits at most `long` for something newer than `seen`; no polling, the monitor wakes it when anything changed.
+    pub fn wait_for(&self, seen: u64, long: Duration) -> u64 {
         let guard = self.version.lock().unwrap_or_else(|p| p.into_inner());
         if *guard != seen {
             return *guard;
         }
         let (guard, _) = self
             .changed
-            .wait_timeout(guard, Duration::from_secs(15))
+            .wait_timeout(guard, long)
             .unwrap_or_else(|p| p.into_inner());
         *guard
+    }
+
+    pub fn version(&self) -> u64 {
+        *self.version.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -301,6 +316,8 @@ impl Monitor {
             colours: vec![],
             auto_windows: false,
             update: None,
+            control: Control::load(&paths.data),
+            window_titles: BTreeMap::new(),
             incidents: Incidents::load(&paths.data),
             paths,
             history,
@@ -443,6 +460,7 @@ impl Monitor {
             self.runs.insert(key, run);
         }
         self.first_look = false;
+        self.settle_cancelled();
     }
 
     fn read_logs(&mut self) -> bool {
@@ -854,9 +872,9 @@ impl Monitor {
             .map(|r| RunFacts {
                 id: r.id.clone(),
                 session: r.session.clone(),
-                title: r
-                    .title
-                    .clone()
+                title: hex_of(&r.path)
+                    .and_then(|h| self.control.labels.get(&h).cloned())
+                    .or_else(|| r.title.clone())
                     .or_else(|| r.project.clone())
                     .or_else(|| r.task.clone())
                     .or_else(|| r.path.file_stem().map(|s| s.to_string_lossy().into_owned()))
@@ -879,40 +897,231 @@ impl Monitor {
         list
     }
 
-    /// The tasks whose windows should open now.
+    /// The tasks whose windows should open now: the ones a connector asked for by name, then those that open by themselves.
     fn open_windows(&mut self) -> Vec<(String, usize, String)> {
-        if !self.auto_windows || !self.config.auto_windows {
-            return vec![];
-        }
-        let tasks = self.tasks();
-        let (fresh, changed) = self.windows.tick(&tasks, now());
-        if changed {
-            let _ = std::fs::write(
-                self.paths.data.join("windows-closed.json"),
-                json!(self.windows.closed).to_string(),
-            );
-        }
-        fresh
-            .into_iter()
-            .map(|(key, place)| {
+        let mut out = self.requested_windows();
+        if self.auto_windows && self.config.auto_windows {
+            let tasks = self.tasks();
+            let (fresh, changed) = self.windows.tick(&tasks, now());
+            if changed {
+                self.keep_closed();
+            }
+            for (key, place) in fresh {
                 let label = tasks
                     .iter()
                     .find(|t| t["key"] == key.as_str())
                     .and_then(|t| t["title"].as_str())
                     .unwrap_or("");
-                // A mark made from the whole key: two tasks must never share a title, or one window would give way.
-                let mark = key.bytes().fold(0x811C_9DC5_u32, |h, b| {
-                    (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-                });
-                let label = clean_names(label);
-                let title = if label.starts_with("Spine") {
-                    format!("{label} \u{b7} {mark:08x}")
-                } else {
-                    format!("Spine \u{b7} {label} \u{b7} {mark:08x}")
-                };
-                (key, place, title)
+                out.push((key.clone(), place, window_title(&key, label)));
+            }
+        }
+        for (key, _, title) in &out {
+            self.window_titles.insert(key.clone(), title.clone());
+        }
+        out
+    }
+
+    fn keep_closed(&self) {
+        let _ = std::fs::write(
+            self.paths.data.join("windows-closed.json"),
+            json!(self.windows.closed).to_string(),
+        );
+    }
+
+    /// A run that was stopped on request will never write its end: it is over now, and not a failure.
+    pub fn settle_cancelled(&mut self) {
+        let gone: Vec<String> = self
+            .control
+            .table
+            .iter()
+            .filter(|s| s.cancelled)
+            .map(|s| s.id.clone())
+            .collect();
+        for run in self.runs.values_mut() {
+            if run.state == RunState::Running
+                && hex_of(&run.path).is_some_and(|h| gone.contains(&h))
+            {
+                run.state = RunState::Ended;
+                run.ended = Some(now());
+            }
+        }
+    }
+
+    /// The run of this number (the last 16 hex digits of its log's name), if it has been seen.
+    fn run_numbered(&self, hex: &str) -> Option<&Run> {
+        self.runs
+            .values()
+            .find(|r| hex_of(&r.path).as_deref() == Some(hex))
+    }
+
+    /// Windows that `run_start` asked for as soon as the run shows up, whatever the automatic setting says.
+    fn requested_windows(&mut self) -> Vec<(String, usize, String)> {
+        let wanted: Vec<(String, f64)> = self
+            .control
+            .table
+            .iter()
+            .filter(|s| s.window && !s.cancelled)
+            .map(|s| (s.id.clone(), s.at))
+            .collect();
+        if wanted.is_empty() {
+            return vec![];
+        }
+        let tasks = self.tasks();
+        let (at, mut out) = (now(), vec![]);
+        for (id, since) in wanted {
+            let run = self.run_numbered(&id).map(|r| r.id.clone());
+            let task = run.and_then(|run| tasks.iter().find(|t| t["run"] == run.as_str()));
+            match task {
+                Some(task) => {
+                    let key = task["key"].as_str().unwrap_or("").to_string();
+                    if !key.is_empty() && !self.windows.is_live(&key) {
+                        let place = self.windows.open_now(&key, at);
+                        self.keep_closed();
+                        let label = task["title"].as_str().unwrap_or("");
+                        out.push((key.clone(), place, window_title(&key, label)));
+                    }
+                    self.control.window_done(&id);
+                }
+                // A run that never showed up within a minute is not going to.
+                None if at - since > 60.0 => self.control.window_done(&id),
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// One run as a connector wants it: short, with the first error and what the window is doing.
+    pub fn run_brief(&mut self, hex: &str) -> Value {
+        let at = now();
+        let started = self.control.entry(hex).cloned();
+        let Some(r) = self.run_numbered(hex) else {
+            let state = match &started {
+                Some(s) if s.cancelled => "cancelled",
+                Some(s) if at - s.at < 30.0 => "starting",
+                Some(_) => "lost",
+                None => "unknown",
+            };
+            return json!({"run": hex, "state": state});
+        };
+        let broke = self.incidents.failed(&r.id);
+        let snap = r.snapshot(&self.history, at);
+        let state = if started.as_ref().is_some_and(|s| s.cancelled) {
+            "cancelled"
+        } else {
+            match r.state {
+                RunState::Running => "running",
+                RunState::Passed => "passed",
+                RunState::Stopped => "failed",
+                RunState::Unsure => "unsure",
+                RunState::Ended if broke => "failed",
+                RunState::Ended => "ended",
+            }
+        };
+        let done: Value = read_text(&r.path.with_extension("done"))
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let first_error = self
+            .incidents
+            .list
+            .iter()
+            .find(|i| i["run"] == r.id.as_str() && i["severity"] == "error")
+            .cloned()
+            .or_else(|| {
+                let d = r.view(&self.history, at)["diagnosis"].clone();
+                (!d.is_null() && state != "passed").then_some(d)
+            });
+        let (id, percent) = (r.id.clone(), progress(&snap));
+        // A command that only exits with a code leaves the monitor no lines to show: the end of what it wrote will do.
+        let first_error = first_error.map(|mut e| {
+            if e["lines"].as_array().is_none_or(Vec::is_empty) {
+                let ends = [r.path.clone(), r.path.with_extension("err")]
+                    .iter()
+                    .flat_map(|p| tail_lines(p, 6))
+                    .collect::<Vec<_>>();
+                e["lines"] = json!(ends);
+            }
+            e
+        });
+        let mut out = json!({
+            "run": hex, "state": state, "exit": done["exit"], "seconds": snap["elapsed"], "percent": percent,
+            "step": snap["step"], "tests": snap["tests"], "first_error": first_error,
+            "stalls": self.alerts.iter().filter(|(k, _)| k.starts_with(&id)).map(|(_, v)| v["kind"].clone()).collect::<Vec<_>>(),
+        });
+        let key = self
+            .tasks()
+            .into_iter()
+            .find(|t| t["run"] == id.as_str())
+            .and_then(|t| t["key"].as_str().map(str::to_string));
+        out["window"] = json!(key.is_some_and(|k| self.windows.is_live(&k)));
+        clean(out)
+    }
+
+    /// The tasks and which of them have a window, for a connector: no paths, no commands.
+    pub fn control_tasks(&mut self) -> Value {
+        let tasks = self.tasks();
+        let list: Vec<Value> = tasks
+            .iter()
+            .map(|t| {
+                let key = t["key"].as_str().unwrap_or("");
+                let hex = t["run"]
+                    .as_str()
+                    .and_then(|id| self.runs.values().find(|r| r.id == id))
+                    .and_then(|r| hex_of(&r.path));
+                json!({"run": hex, "key": key, "title": t["title"], "state": t["state"], "percent": t["percent"],
+                       "step": t["now"], "window": self.windows.is_live(key)})
             })
-            .collect()
+            .collect();
+        json!({"tasks": list, "started": self.control.started_json(now())})
+    }
+
+    /// Opens, raises or closes the window of a run or task, by the run's number or the task's key.
+    pub fn window_action(&mut self, action: &str, target: &str) -> Value {
+        let at = now();
+        let tasks = self.tasks();
+        let by_run = |hex: &str| {
+            self.run_numbered(hex)
+                .map(|r| r.id.clone())
+                .and_then(|id| tasks.iter().find(|t| t["run"] == id.as_str()))
+        };
+        let task = if control::valid_id(target) {
+            by_run(target)
+        } else {
+            tasks.iter().find(|t| t["key"] == target)
+        };
+        let Some(task) = task else {
+            return json!({"ok": false, "window": "none", "why": "no_such_task"});
+        };
+        let key = task["key"].as_str().unwrap_or("").to_string();
+        let label = task["title"].as_str().unwrap_or("").to_string();
+        let title = self
+            .window_titles
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| window_title(&key, &label));
+        let up = self.windows.is_live(&key);
+        let said = match action {
+            "open" if up => "already",
+            "open" => {
+                let place = self.windows.open_now(&key, at);
+                self.keep_closed();
+                self.window_titles.insert(key.clone(), title.clone());
+                spawn_window(&key, place, &title);
+                "opened"
+            }
+            "focus" if up && gdi::raise_quietly("SpineWindow", &title) => "raised",
+            "focus" => "none",
+            "close" => {
+                self.windows.close_now(&key);
+                self.keep_closed();
+                if up && gdi::close_titled("SpineWindow", &title) {
+                    "closed"
+                } else {
+                    "none"
+                }
+            }
+            _ => return json!({"ok": false, "why": "bad_action"}),
+        };
+        json!({"ok": said != "none" || action == "close", "window": said})
     }
 
     /// Everything one task's window shows; asking is also how the window says it is still there.
@@ -1361,12 +1570,7 @@ pub fn run_loop(shared: Arc<Shared>) {
             }
             let fresh = shared.lock().open_windows();
             for (key, place, title) in fresh {
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = Command::new(exe)
-                        .args(["--window", "--task", &key, "--place", &place.to_string()])
-                        .args(["--name", &title])
-                        .spawn();
-                }
+                spawn_window(&key, place, &title);
             }
             changed
         }));
@@ -1384,6 +1588,62 @@ pub fn run_loop(shared: Arc<Shared>) {
         }
         std::thread::sleep(Duration::from_millis(if busy { 500 } else { 2000 }));
     }
+}
+
+/// A task's window, in a process of its own.  Asking again for one that is up only raises it.
+fn spawn_window(key: &str, place: usize, title: &str) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe)
+            .args(["--window", "--task", key, "--place", &place.to_string()])
+            .args(["--name", title])
+            .spawn();
+    }
+}
+
+/// The window's title.  A mark made from the whole key: two tasks must never share a title, or one window would give way.
+fn window_title(key: &str, label: &str) -> String {
+    let mark = key.bytes().fold(0x811C_9DC5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    let label = clean_names(label);
+    if label.starts_with("Spine") {
+        format!("{label} \u{b7} {mark:08x}")
+    } else {
+        format!("Spine \u{b7} {label} \u{b7} {mark:08x}")
+    }
+}
+
+/// The last few lines a file holds, without Spine's own `[check]` notes and without blanks.
+fn tail_lines(path: &Path, n: usize) -> Vec<String> {
+    let mut bytes = vec![];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return vec![];
+    };
+    let size = file.metadata().map_or(0, |m| m.len());
+    if std::io::Seek::seek(
+        &mut file,
+        std::io::SeekFrom::Start(size.saturating_sub(4000)),
+    )
+    .is_err()
+        || file.read_to_end(&mut bytes).is_err()
+    {
+        return vec![];
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<String> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("[check]"))
+        .map(str::to_string)
+        .collect();
+    lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
+/// The number a run started by `check.py` carries: the 16 hex digits ending its log's name.
+pub fn hex_of(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let last = stem.rsplit('-').next()?;
+    control::valid_id(last).then(|| last.to_string())
 }
 
 /// A process can have written a log only if it was already running when the log was made.

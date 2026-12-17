@@ -2,6 +2,16 @@
 
 Every version has its own release on the Releases page. Newest first.
 
+## 0.8.0 (2026-12-17)
+- **Claude can run Spine by itself.** Seven new tools in the built-in connector: `service` (status, start, stop, restart), `run_start`, `run_wait`, `run_stop`, `tasks`, `label` and `window`. Claude starts a build or test run, waits for the first error or the result in one call, and gets a short answer instead of a log. Calls are safe to repeat.
+- **Off until you allow a folder.** Run `spine.exe --allow "C:\your\project"` once. Claude may then start only the named commands from that project's trusted `.spine.json` (`full`, or the keys under `commands`); `--any-command` also allows raw commands there. Only you can change the list (`--disallow`, `--allowed`); the connector cannot.
+- Claude names each window in plain words (the thread and the job), and can rename it later, so windows never show a raw command. A run's window opens by itself when the run starts.
+- After you press Stop, Spine stays stopped until Claude deliberately starts it. Reading tools say "stopped" instead of quietly restarting it.
+- Safety: only this PC, a token only your user can read for anything that starts or ends something, at most three runs at once, and Spine ends only processes it started itself.
+- Stopping a run ends the command and everything it started.
+- Fixed: after a failure notification, a request that was open at that moment was held for about 12 seconds.
+- Updating keeps working both ways: the 0.7.0 and 0.7.1 connectors work with 0.8.0, and the 0.8.0 connector tells an older Spine apart and says it needs updating.
+
 ## 0.7.1 (2026-12-17)
 - A banner at the top of every Spine window says which Claude session or task it is watching and what the job is, in plain words ("Spine · Build"), not the raw command. The command stays in the Details tab.
 - The window title and header no longer repeat the name.

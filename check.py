@@ -4,7 +4,7 @@
 
   python check.py                     where the run is, and its latest error
   python check.py wait [minutes]      return the moment an error, a stall or the end of a run shows up (default 9)
-  python check.py run [--in DIR] [--name LABEL] -- COMMAND...
+  python check.py run [--in DIR] [--name LABEL] [--title WORDS] -- COMMAND...
                                       run a test or check so the monitor watches it, then print only what matters
   python check.py affected [--in DIR]  run only what the changed files need (.spine.json rules, or pytest by name)
   python check.py resume [--in DIR]    continue the last failed or cut-off run: only what is unfinished
@@ -66,6 +66,8 @@ def running() -> bool:
 
 def ensure_running():
     if running():
+        return
+    if os.environ.get("SPINE_NO_START"):             # started by Spine itself: never bring a stopped Spine back
         return
     places = [os.environ.get("SPINE_EXE"), HERE / "spine.exe", HERE / "target" / "release" / "spine.exe"]
     exe = next((Path(p) for p in places if p and Path(p).exists()), None)
@@ -536,13 +538,56 @@ def plain_title(folder: str, command, explicit: str = "") -> str:
     return f"{project[:1].upper()}{project[1:]} \u00b7 {kind}"
 
 
+def kill_with_me(child: subprocess.Popen):
+    """Windows only: puts the command in a job that ends when this wrapper does, so stopping the wrapper from outside
+    (Spine's run_stop) can never leave the command or what it started running.  Returns what must be kept alive."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+    class Counts(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("Basic", Basic), ("Io", Counts), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = ctypes.c_void_p
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        job = k.CreateJobObjectW(None, None)
+        info = Extended()
+        info.Basic.LimitFlags = 0x2000                  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            return None
+        k.AssignProcessToJobObject(job, int(child._handle))
+        return job
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 def run_watched(folder: str, command: list[str] | str, name: str = "", done: list[str] | None = None,
                 key: str = "", profile: str = "", verify: str = "",
                 partial: str = "", more: bool = False, sticky: str = "",
-                pending: bool = False) -> int:
+                pending: bool = False, title: str = "") -> int:
     """The command's output goes to a log the monitor follows; the caller only gets the outcome."""
     (DATA / "runs").mkdir(parents=True, exist_ok=True)
-    run_id = secrets.token_hex(8)
+    # Spine, starting a run for Claude, names it first so the number is known before anything has been written.
+    wanted = os.environ.get("SPINE_RUN_ID", "")
+    by_spine = bool(wanted)                          # Spine can end this run from outside: nothing may outlive it
+    run_id = wanted if re.fullmatch(r"[0-9a-f]{16}", wanted) and not list((DATA / "runs").glob(f"*-{wanted}.log")) \
+        else secrets.token_hex(8)
     log = DATA / "runs" / f"check-{time.strftime('%Y%m%d-%H%M%S')}-{run_id}.log"
     # The name ties this run to earlier ones like it, so the window can say how long is left.
     explicit_name = name
@@ -560,7 +605,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         # With a receipt promised, nothing the command prints can end the run early: only its real exit does.
         session = re.sub(r"[^\w-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID", ""))[:80]
         mine = f"[check] session {session}\n" if session else ""
-        shown = f"[check] title {plain_title(here, command, explicit_name)}\n"
+        shown = f"[check] title {title or plain_title(here, command, explicit_name)}\n"
         out.write(f"[check] run: {name[:60]}\n[check] pid {os.getpid()}\n{mine}{shown}[check] receipt\n".encode())
         out.flush()
         started = time.monotonic()
@@ -568,9 +613,12 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         shell = isinstance(command, str)            # a command line from the project's own rules
         args = command if shell else [shutil.which(command[0]) or command[0], *command[1:]]
         child = subprocess.Popen(args, shell=shell, cwd=folder, stdout=out, stderr=err,
-                                 env=dict(os.environ, PYTHONUNBUFFERED="1", SPINE_DONE=";".join(done or [])))
+                                 env={**{k: v for k, v in os.environ.items() if k not in ("SPINE_RUN_ID", "SPINE_NO_START")},
+                                      "PYTHONUNBUFFERED": "1", "SPINE_DONE": ";".join(done or [])})
+        held = kill_with_me(child) if by_spine else None
         print(f"watching: {log}", flush=True)
         code = child.wait()
+        del held
     took = int((time.monotonic() - started) * 1000)
     # Written whole or not at all, after the child has ended, with how much each stream holds.
     shown = command if isinstance(command, str) else subprocess.list2cmdline(command)
@@ -616,12 +664,69 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     return 1 if code else 2 if (wrong if more else unproven) else 0
 
 
+def profile_command(folder: str, name: str) -> tuple[str, str]:
+    """(command line, "") for a named command of the project's own .spine.json, or ("", the reason it cannot run).
+    "full" is the rule file's `full` command; any other name is under `commands`.  Trust is checked here, in the one
+    place that knows how, every time a run starts."""
+    try:
+        rules = json.loads((Path(folder) / ".spine.json").read_text("utf-8-sig"))
+    except OSError:
+        return "", "no_such_profile"
+    except ValueError:
+        return "", "bad_rules_file"
+    command = rules.get("full") if name == "full" else (rules.get("commands") or {}).get(name)
+    if not isinstance(command, str) or not command.strip():
+        return "", "no_such_profile"
+    if not trusted(folder):
+        return "", "untrusted_profile"
+    return command, ""
+
+
+def start(argv: list[str]) -> int:
+    """For Spine, not people: check everything, start the real run apart from this process, say so in one JSON line."""
+    def answer(**fields) -> int:
+        print(json.dumps(fields), flush=True)
+        return 0 if fields.get("ok") else 1
+
+    def after(flag: str) -> str:
+        return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ""
+
+    cut = argv.index("--") if "--" in argv else len(argv)
+    folder, run_id, title = after("--in"), after("--id"), after("--title")
+    if not Path(folder).is_dir() or not re.fullmatch(r"[0-9a-f]{16}", run_id):
+        return answer(ok=False, error="bad_request")
+    name = after("--profile") if "--profile" in argv[:cut] else ""
+    if name:
+        command, why = profile_command(folder, name)
+        if why:
+            return answer(ok=False, error=why)
+        runner = [sys.executable, str(Path(__file__).resolve()), "profile", "--in", folder, name]
+    elif cut < len(argv) - 1:
+        runner = [sys.executable, str(Path(__file__).resolve()), "run", "--in", folder, "--"] + argv[cut + 1:]
+    else:
+        return answer(ok=False, error="bad_request")
+    if title:
+        runner[3:3] = ["--title", title]
+    env = dict(os.environ, SPINE_RUN_ID=run_id, SPINE_NO_START="1")
+    flags = 0x00000008 | 0x00000200 | 0x08000000 if os.name == "nt" else 0       # apart, own group, no window
+    for extra in (0x01000000, 0):                    # try to leave a job that would end it with Spine, else stay
+        try:
+            child = subprocess.Popen(runner, env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags | (extra if os.name == "nt" else 0))
+            return answer(ok=True, pid=child.pid, run=run_id)
+        except OSError:
+            continue
+    return answer(ok=False, error="start_failed")
+
+
 def main(argv: list[str]) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     if argv[:1] == ["fixed"] and len(argv) > 1:
         print("Noted." if remember_fix(" ".join(argv[1:])) else "No recent failure to attach that to.")
         return 0
+    if argv[:1] == ["start"]:
+        return start(argv[1:])
     if argv[:1] == ["trust"]:
         return trust(argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd())
     if argv[:1] == ["resolve"] and len(argv) > 1 and re.fullmatch(r"[0-9a-f]{16}", argv[1]):
@@ -632,6 +737,15 @@ def main(argv: list[str]) -> int:
         print("" if found.get("top") else "Nothing was slower than usual.")
         return 0
     ensure_running()
+    if argv[:1] == ["profile"] and len(argv) > 1:
+        folder = argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd()
+        title = argv[argv.index("--title") + 1] if "--title" in argv else ""
+        name = [a for i, a in enumerate(argv[1:], 1) if a not in ("--in", "--title") and argv[i - 1] not in ("--in", "--title")][0]
+        command, why = profile_command(folder, name)
+        if why:
+            print(f"Cannot run profile {name}: {why}")
+            return 2
+        return run_watched(folder, command, name, title=title)
     if argv[:1] == ["resume"]:
         folder = argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd()
         name = argv[argv.index("--name") + 1] if "--name" in argv else ""
@@ -646,7 +760,8 @@ def main(argv: list[str]) -> int:
         name = argv[argv.index("--name") + 1] if "--name" in argv[:cut] else ""
         profile = argv[argv.index("--profile") + 1] if "--profile" in argv[:cut] else ""
         verify = argv[argv.index("--verify") + 1] if "--verify" in argv[:cut] else ""
-        return run_watched(folder, argv[cut + 1:], name, profile=profile, verify=verify)
+        title = argv[argv.index("--title") + 1] if "--title" in argv[:cut] else ""
+        return run_watched(folder, argv[cut + 1:], name, profile=profile, verify=verify, title=title)
     if argv:
         print(__doc__)
         return 2

@@ -111,6 +111,9 @@ extern "system" {
     fn DestroyWindow(w: HANDLE) -> i32;
     fn FindWindowW(class: *const u16, title: *const u16) -> HANDLE;
     fn IsIconic(w: HANDLE) -> i32;
+    fn GetWindowLongW(w: HANDLE, index: i32) -> i32;
+    fn IsWindow(w: HANDLE) -> i32;
+    fn GetWindowRect(w: HANDLE, r: *mut RECT) -> i32;
     fn ShowWindow(w: HANDLE, cmd: i32) -> i32;
     fn SetForegroundWindow(w: HANDLE) -> i32;
     fn SetCursor(cursor: HANDLE) -> HANDLE;
@@ -409,6 +412,43 @@ pub struct Shape<'a> {
     pub beside: i32,
     /// A task's window: shown without taking the keyboard, in this place along the right edge.
     pub tile: Option<i32>,
+    /// Where the person last left one of these windows (top-left corner): a task's window opens there, stacked below
+    /// the others, instead of in its place along the right edge.
+    pub at: Option<(i32, i32)>,
+}
+
+/// Where a task window's top-left corner goes: below the spot the person last left one (the next to its left once the
+/// column is full), else in its place along the right edge.  Always on the screen.
+pub fn tile_position(
+    place: i32,
+    saved: Option<(i32, i32)>,
+    size: (i32, i32),
+    screen: (i32, i32),
+) -> (i32, i32) {
+    let ((width, height), (screen_w, screen_h)) = (size, screen);
+    match saved {
+        Some((sx, sy)) => {
+            let rows = ((screen_h - 40) / (height + 8)).max(1);
+            (
+                (sx - (place / rows) * (width + 8)).clamp(0, (screen_w - width).max(0)),
+                (sy + (place % rows) * (height + 8)).clamp(0, (screen_h - height).max(0)),
+            )
+        }
+        None => {
+            let across = (screen_w / (width + 8)).max(1);
+            (
+                (screen_w - (place % across + 1) * (width + 8)).max(0),
+                40 + (place / across) * 60,
+            )
+        }
+    }
+}
+
+/// The top-left corner of a window on the screen.
+pub fn corner(window: HANDLE) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    // SAFETY: our own live window and a live RECT.
+    (unsafe { GetWindowRect(window, &mut r) } != 0).then_some((r.left, r.top))
 }
 
 /// Creates the window, centred, and runs its messages until it closes.
@@ -455,14 +495,9 @@ pub fn run(shape: &Shape, k: f32, handle: Proc) {
         let x = (x + shape.beside * (width + 8))
             .min(GetSystemMetrics(0) - width)
             .max(0);
+        let (screen_w, screen_h) = (GetSystemMetrics(0), GetSystemMetrics(1));
         let (x, y) = match shape.tile {
-            Some(place) => {
-                let across = (GetSystemMetrics(0) / (width + 8)).max(1);
-                (
-                    (GetSystemMetrics(0) - (place % across + 1) * (width + 8)).max(0),
-                    40 + (place / across) * 60,
-                )
-            }
+            Some(place) => tile_position(place, shape.at, (width, height), (screen_w, screen_h)),
             None => (x, y),
         };
         let window = CreateWindowExW(
@@ -539,6 +574,39 @@ pub fn focus_quietly(class: &str, title: &str, raise: bool) -> bool {
     }
 }
 
+/// Brings the window to the front without taking the keyboard from what is being typed: it is put on top and
+/// then let go again, never activated.  A window kept on top by its own button stays on top.
+pub fn raise_quietly(class: &str, title: &str) -> bool {
+    let (class, title) = (wide(class), wide(title));
+    // SAFETY: live, terminated strings; the handle is only passed back to Windows and only the stacking order changes.
+    unsafe {
+        let window = FindWindowW(class.as_ptr(), title.as_ptr());
+        if window.is_null() {
+            return false;
+        }
+        if IsIconic(window) != 0 {
+            ShowWindow(window, 4); // restored without being activated
+        }
+        let above = GetWindowLongW(window, -20) & 0x0000_0008 != 0;
+        let flags = 0x0001 | 0x0002 | 0x0010;
+        SetWindowPos(window, -1, 0, 0, 0, 0, flags);
+        if !above {
+            SetWindowPos(window, -2, 0, 0, 0, 0, flags);
+        }
+        true
+    }
+}
+
+/// Asks the window with this class and title to close, the same request its close box makes.
+pub fn close_titled(class: &str, title: &str) -> bool {
+    let (class, title) = (wide(class), wide(title));
+    // SAFETY: live, terminated strings; WM_CLOSE is a plain request.
+    unsafe {
+        let window = FindWindowW(class.as_ptr(), title.as_ptr());
+        !window.is_null() && IsWindow(window) != 0 && PostMessageW(window, 0x0010, 0, 0) != 0
+    }
+}
+
 /// The pointing hand, for something that can be clicked.
 pub fn hand() {
     // SAFETY: a built-in cursor, loaded and set.
@@ -587,4 +655,33 @@ pub fn stay_on_top(window: HANDLE, on: bool) {
             0x0001 | 0x0002 | 0x0010,
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tile_position;
+
+    #[test]
+    fn a_task_window_opens_where_the_person_left_the_last_one() {
+        let (size, screen) = ((300, 100), (1920, 1080));
+        assert_eq!(
+            tile_position(0, None, size, screen),
+            (1612, 40),
+            "first place along the right edge"
+        );
+        assert_eq!(tile_position(0, Some((500, 200)), size, screen), (500, 200));
+        assert_eq!(
+            tile_position(1, Some((500, 200)), size, screen),
+            (500, 308),
+            "the next one below it"
+        );
+        // A full column continues to its left, and nothing leaves the screen.
+        let rows = (1080 - 40) / 108;
+        assert_eq!(tile_position(rows, Some((500, 200)), size, screen).0, 192);
+        assert_eq!(
+            tile_position(0, Some((5000, 5000)), size, screen),
+            (1620, 980)
+        );
+        assert_eq!(tile_position(0, Some((-300, -50)), size, screen), (0, 0));
+    }
 }
