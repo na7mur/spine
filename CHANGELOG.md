@@ -10,6 +10,7 @@ Every version has its own release on the Releases page. Newest first.
 - Safety: only this PC, a token only your user can read for anything that starts or ends something, at most three runs at once, and Spine ends only processes it started itself.
 - Stopping a run ends the command and everything it started.
 - Fixed: after a failure notification, a request that was open at that moment was held for about 12 seconds.
+- Fixed: Stop could fail to end Spine if the program asking had already hung up. Connector calls now always come back in time, even when Spine does not answer.
 - Updating keeps working both ways: the 0.7.0 and 0.7.1 connectors work with 0.8.0, and the 0.8.0 connector tells an older Spine apart and says it needs updating.
 
 ## 0.7.1 (2026-12-17)

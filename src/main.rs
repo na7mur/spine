@@ -37,7 +37,8 @@ fn ours(port: u16) -> bool {
     let Ok(mut s) = TcpStream::connect_timeout(&address, Duration::from_millis(500)) else {
         return false;
     };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    // A monitor busy for a moment is still the monitor.
+    let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
     if write!(s, "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").is_err() {
         return false;
     }
@@ -140,6 +141,7 @@ fn serve(
     port: u16,
     started: f64,
     token: &str,
+    data: &std::path::Path,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(20)))?;
@@ -228,8 +230,10 @@ fn serve(
         }),
         ("POST", "/quit") => {
             // Stopped on purpose: open windows must not start it again.
-            let _ = std::fs::write(shared.lock().paths.data.join("stopped"), "");
-            reply(&mut stream, "200 OK", "application/json", b"{\"ok\":true}")?;
+            // Without the monitor's lock: a stop must never wait for a busy look at the disk.
+            let _ = std::fs::write(data.join("stopped"), "");
+            // Whether or not the caller is still listening, the stop happens.
+            let _ = reply(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
             std::process::exit(0);
         }
         ("GET", "/run") => {
@@ -241,11 +245,17 @@ fn serve(
         ("POST", "/run/start") => control::start_run(shared, port, &params(query)),
         ("POST", "/run/stop") => {
             let hex = params(query).remove("run").unwrap_or_default();
-            let said = {
-                let mut monitor = shared.lock();
-                let said = monitor.control.stop(&hex, now());
-                monitor.settle_cancelled();
-                said
+            // Deciding and noting happen under the lock; ending the processes, which takes a moment, does not.
+            let step = shared.lock().control.begin_stop(&hex, now());
+            let said = match step {
+                control::Stop::Said(said) => said,
+                control::Stop::End(entry) => {
+                    let gone = control::end_and_check(&entry, now());
+                    let mut monitor = shared.lock();
+                    let said = monitor.control.finish_stop(&hex, gone);
+                    monitor.settle_cancelled();
+                    said
+                }
             };
             shared.push();
             json!({"ok": said != "unknown", "run": hex, "result": said})
@@ -327,7 +337,7 @@ fn not_inherited(stream: &TcpStream) {
 fn main_window(action: &str) -> serde_json::Value {
     use monitor_core::gdi;
     match action {
-        "open" if gdi::raise_quietly("SpineWindow", "Spine") => {
+        "open" if gdi::raise_quietly("SpineWindow", &gdi::Title::Exact("Spine")) => {
             json!({"ok": true, "window": "already"})
         }
         "open" => {
@@ -335,11 +345,11 @@ fn main_window(action: &str) -> serde_json::Value {
             json!({"ok": true, "window": "opened"})
         }
         "focus" => {
-            let up = gdi::raise_quietly("SpineWindow", "Spine");
+            let up = gdi::raise_quietly("SpineWindow", &gdi::Title::Exact("Spine"));
             json!({"ok": up, "window": if up { "raised" } else { "none" }})
         }
         "close" => {
-            let up = gdi::close_titled("SpineWindow", "Spine");
+            let up = gdi::close_titled("SpineWindow", &gdi::Title::Exact("Spine"));
             json!({"ok": true, "window": if up { "closed" } else { "none" }})
         }
         _ => json!({"ok": false, "why": "bad_action"}),
@@ -555,11 +565,20 @@ fn main() {
     let saved = std::fs::read_to_string(data.join("port"))
         .ok()
         .and_then(|p| p.trim().parse::<u16>().ok());
-    let running = match fixed {
+    let find = || match fixed {
         Some(port) => ours(port).then_some(port),
         None => saved.into_iter().chain([first]).find(|&p| ours(p)),
     };
+    let mut running = find();
     if wanted("--stop") {
+        // One look that finds nothing may only have caught it busy.
+        for _ in 0..2 {
+            if running.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            running = find();
+        }
         if let Some(port) = running {
             if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
                 let _ = write!(
@@ -640,7 +659,8 @@ fn main() {
         std::thread::spawn(move || update_loop(&updates));
     }
     let started = now();
-    let token = Arc::new(control::write_token(&shared.lock().paths.data));
+    let data_folder_shared = Arc::new(shared.lock().paths.data.clone());
+    let token = Arc::new(control::write_token(&data_folder_shared));
     for stream in listener.incoming().flatten() {
         not_inherited(&stream);
         if OPEN.load(Ordering::SeqCst) >= 32 {
@@ -649,9 +669,10 @@ fn main() {
         OPEN.fetch_add(1, Ordering::SeqCst);
         let shared = Arc::clone(&shared);
         let token = Arc::clone(&token);
+        let data = Arc::clone(&data_folder_shared);
         std::thread::spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serve(stream, &shared, port, started, &token)
+                serve(stream, &shared, port, started, &token, &data)
             }));
             OPEN.fetch_sub(1, Ordering::SeqCst);
         });

@@ -114,6 +114,9 @@ extern "system" {
     fn GetWindowLongW(w: HANDLE, index: i32) -> i32;
     fn IsWindow(w: HANDLE) -> i32;
     fn GetWindowRect(w: HANDLE, r: *mut RECT) -> i32;
+    fn EnumWindows(f: unsafe extern "system" fn(HANDLE, isize) -> i32, lp: isize) -> i32;
+    fn GetClassNameW(w: HANDLE, out: *mut u16, max: i32) -> i32;
+    fn GetWindowTextW(w: HANDLE, out: *mut u16, max: i32) -> i32;
     fn ShowWindow(w: HANDLE, cmd: i32) -> i32;
     fn SetForegroundWindow(w: HANDLE) -> i32;
     fn SetCursor(cursor: HANDLE) -> HANDLE;
@@ -574,16 +577,64 @@ pub fn focus_quietly(class: &str, title: &str, raise: bool) -> bool {
     }
 }
 
+/// How to recognise a window by its title.
+pub enum Title<'a> {
+    Exact(&'a str),
+    /// The end of the title: a task window's title ends in a mark made from its key, which stays the same when the
+    /// words before it change.
+    Ends(&'a str),
+}
+
+struct Search<'a> {
+    class: &'a str,
+    title: &'a Title<'a>,
+    found: HANDLE,
+}
+
+unsafe extern "system" fn each_window(w: HANDLE, lp: isize) -> i32 {
+    // SAFETY: lp is the address of the Search that find_window keeps alive for the whole enumeration.
+    let search = unsafe { &mut *(lp as *mut Search) };
+    let mut class = [0u16; 128];
+    // SAFETY: the buffer is live and its length is passed.
+    let n = unsafe { GetClassNameW(w, class.as_mut_ptr(), 128) }.max(0) as usize;
+    if String::from_utf16_lossy(&class[..n]) != search.class {
+        return 1;
+    }
+    let mut text = [0u16; 512];
+    // SAFETY: as above.
+    let n = unsafe { GetWindowTextW(w, text.as_mut_ptr(), 512) }.max(0) as usize;
+    let text = String::from_utf16_lossy(&text[..n]);
+    let same = match search.title {
+        Title::Exact(t) => text == *t,
+        Title::Ends(t) => text.ends_with(t),
+    };
+    if same {
+        search.found = w;
+        return 0;
+    }
+    1
+}
+
+/// The open window of this class whose title matches.
+pub fn find_window(class: &str, title: &Title) -> Option<HANDLE> {
+    let mut search = Search {
+        class,
+        title,
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: the callback only reads the Search passed to it, which outlives the call.
+    unsafe { EnumWindows(each_window, &mut search as *mut Search as isize) };
+    (!search.found.is_null()).then_some(search.found)
+}
+
 /// Brings the window to the front without taking the keyboard from what is being typed: it is put on top and
 /// then let go again, never activated.  A window kept on top by its own button stays on top.
-pub fn raise_quietly(class: &str, title: &str) -> bool {
-    let (class, title) = (wide(class), wide(title));
-    // SAFETY: live, terminated strings; the handle is only passed back to Windows and only the stacking order changes.
+pub fn raise_quietly(class: &str, title: &Title) -> bool {
+    let Some(window) = find_window(class, title) else {
+        return false;
+    };
+    // SAFETY: a window handle just found; only its stacking order changes.
     unsafe {
-        let window = FindWindowW(class.as_ptr(), title.as_ptr());
-        if window.is_null() {
-            return false;
-        }
         if IsIconic(window) != 0 {
             ShowWindow(window, 4); // restored without being activated
         }
@@ -593,18 +644,17 @@ pub fn raise_quietly(class: &str, title: &str) -> bool {
         if !above {
             SetWindowPos(window, -2, 0, 0, 0, 0, flags);
         }
-        true
     }
+    true
 }
 
 /// Asks the window with this class and title to close, the same request its close box makes.
-pub fn close_titled(class: &str, title: &str) -> bool {
-    let (class, title) = (wide(class), wide(title));
-    // SAFETY: live, terminated strings; WM_CLOSE is a plain request.
-    unsafe {
-        let window = FindWindowW(class.as_ptr(), title.as_ptr());
-        !window.is_null() && IsWindow(window) != 0 && PostMessageW(window, 0x0010, 0, 0) != 0
-    }
+pub fn close_titled(class: &str, title: &Title) -> bool {
+    let Some(window) = find_window(class, title) else {
+        return false;
+    };
+    // SAFETY: a window handle just found; WM_CLOSE is a plain request.
+    unsafe { IsWindow(window) != 0 && PostMessageW(window, 0x0010, 0, 0) != 0 }
 }
 
 /// The pointing hand, for something that can be clicked.

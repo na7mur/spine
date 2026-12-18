@@ -236,8 +236,6 @@ pub struct Monitor {
     pub update: Option<String>,
     /// Runs Spine started for a connector, the names it gave them, and the windows it opened.
     pub control: Control,
-    /// The title of each task window Spine opened, to find it again.
-    window_titles: BTreeMap<String, String>,
 }
 
 pub struct Shared {
@@ -317,7 +315,6 @@ impl Monitor {
             auto_windows: false,
             update: None,
             control: Control::load(&paths.data),
-            window_titles: BTreeMap::new(),
             incidents: Incidents::load(&paths.data),
             paths,
             history,
@@ -915,9 +912,6 @@ impl Monitor {
                 out.push((key.clone(), place, window_title(&key, label)));
             }
         }
-        for (key, _, title) in &out {
-            self.window_titles.insert(key.clone(), title.clone());
-        }
         out
     }
 
@@ -1093,27 +1087,28 @@ impl Monitor {
         };
         let key = task["key"].as_str().unwrap_or("").to_string();
         let label = task["title"].as_str().unwrap_or("").to_string();
-        let title = self
-            .window_titles
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| window_title(&key, &label));
+        // Found by the mark at the end of its title, which does not change when the words before it do.
+        let mark = window_mark(&key);
+        let found = gdi::Title::Ends(&mark);
         let up = self.windows.is_live(&key);
         let said = match action {
             "open" if up => "already",
             "open" => {
                 let place = self.windows.open_now(&key, at);
                 self.keep_closed();
-                self.window_titles.insert(key.clone(), title.clone());
-                spawn_window(&key, place, &title);
+                spawn_window(&key, place, &window_title(&key, &label));
                 "opened"
             }
-            "focus" if up && gdi::raise_quietly("SpineWindow", &title) => "raised",
+            "focus" if up && gdi::raise_quietly("SpineWindow", &found) => "raised",
             "focus" => "none",
             "close" => {
+                // A window that is up but cannot be found is not closed, and must not be said to be.
+                if up && !gdi::close_titled("SpineWindow", &found) {
+                    return json!({"ok": false, "window": "none", "why": "window_not_found"});
+                }
                 self.windows.close_now(&key);
                 self.keep_closed();
-                if up && gdi::close_titled("SpineWindow", &title) {
+                if up {
                     "closed"
                 } else {
                     "none"
@@ -1602,15 +1597,20 @@ fn spawn_window(key: &str, place: usize, title: &str) {
 
 /// The window's title.  A mark made from the whole key: two tasks must never share a title, or one window would give way.
 fn window_title(key: &str, label: &str) -> String {
+    let label = clean_names(label);
+    if label.starts_with("Spine") {
+        format!("{label} {}", window_mark(key))
+    } else {
+        format!("Spine \u{b7} {label} {}", window_mark(key))
+    }
+}
+
+/// How every task window's title ends.
+fn window_mark(key: &str) -> String {
     let mark = key.bytes().fold(0x811C_9DC5_u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
-    let label = clean_names(label);
-    if label.starts_with("Spine") {
-        format!("{label} \u{b7} {mark:08x}")
-    } else {
-        format!("Spine \u{b7} {label} \u{b7} {mark:08x}")
-    }
+    format!("\u{b7} {mark:08x}")
 }
 
 /// The last few lines a file holds, without Spine's own `[check]` notes and without blanks.

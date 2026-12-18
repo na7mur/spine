@@ -116,6 +116,14 @@ def sweep():
     subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True)
 
 
+def urlget(path):
+    try:
+        import urllib.request
+        return json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{PORT}{path}", timeout=3))
+    except Exception as e:
+        return repr(e)
+
+
 def up():
     try:
         import urllib.request
@@ -279,14 +287,14 @@ def main():
     said, _ = c.call("run_start", folder=str(PROJ), profile="slow", window=False)
     keep = said["run"]
     said, _ = c.call("service", action="restart", force=True)
-    check(said["ok"] and said["up"] and up(), "restart (forced) brings it back")
+    check(said["ok"] and said["up"] and up(), f"restart (forced) brings it back ({said})")
     said, _ = c.call("tasks", run=keep)
     check(said["state"] in ("running", "starting", "lost"), f"the run survived the restart ({said.get('state')})")
     said, _ = c.call("run_stop", run=keep)
-    print("DEBUGKEEP", said, c.call("service", action="status"))
     check(said["ok"] and said["result"] == "stopped", "and can still be stopped afterwards")
     said, _ = c.call("service", action="stop")
-    print("DEBUGSTOP", said, c.call("tasks")[0], c.call("service", action="status")[0])
+    if not (said["ok"] and not said["up"] and not up()):
+        print("STOPFAIL", said, c.took, c.call("tasks")[0], urlget("/runs"))
     check(said["ok"] and not said["up"] and not up(), "stop stops it")
     said, _ = c.call("service", action="stop")
     check(said["ok"] and said["already"], "twice is fine")
@@ -351,6 +359,14 @@ def main():
         check(next(t for t in got["tasks"] if t["run"] == shown)["title"] == "Ship 0.8.0 \u00b7 Building Spine", "label renames it")
         said, _ = c.call("window", action="open", target=shown)
         check(said["window"] == "already", "opening an open window does nothing more")
+        # Spine restarts (an update, say) and the words before the mark have changed: the window is still found.
+        c.call("service", action="restart", force=True)
+        c.call("label", run=shown, title="Ship 0.8.0 for real", job="Final checks")
+        end = time.time() + 20
+        while time.time() < end and not any(t["window"] for t in c.call("tasks")[0].get("tasks", [])):
+            time.sleep(1)
+        said, _ = c.call("window", action="focus", target=shown)
+        check(said["window"] == "raised", f"after a restart the window is still found ({said})")
         said, _ = c.call("window", action="focus", target=shown)
         check(said["window"] == "raised", "focus raises it")
         said, _ = c.call("window", action="close", target=shown)
@@ -369,6 +385,9 @@ def main():
         check(said["ok"] and said["window"] == "closed", "and closes")
 
     c.call("service", action="stop", force=True)
+    time.sleep(1.0)
+    if up():
+        print(subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'spine.exe' -or $_.Name -like 'python*' } | ForEach-Object { $par = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $_.ParentProcessId); '{0} {1} <- {2} {3} :: {4}' -f $_.ProcessId, $_.Name, $_.ParentProcessId, $par.Name, $_.CommandLine }"], capture_output=True, text=True).stdout[:3000])
     check(not up(), "everything ends with Spine stopped")
     c.close()
 

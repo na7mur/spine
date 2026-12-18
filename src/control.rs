@@ -148,11 +148,13 @@ pub fn plain_title(title: &str, job: &str) -> String {
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
+        // Never starting with a dash: it is handed to a command line, where that could pass for an option.
         clean_names(
             one.split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
-                .as_str(),
+                .trim_start_matches('-')
+                .trim_start(),
         )
     };
     let (title, job) = (tidy(title), tidy(job));
@@ -169,7 +171,18 @@ pub fn plain_title(title: &str, job: &str) -> String {
 
 fn edit_config(data: &Path, change: impl FnOnce(&mut Vec<Value>)) -> Result<(), String> {
     let file = data.join("config.json");
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    // Only a file that is not there counts as empty.  One that cannot be read, or is not UTF-8 (Windows PowerShell
+    // writes UTF-16), is left exactly as it is: its other settings are not ours to lose.
+    let text = match std::fs::read(&file) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map_err(|_| "config.json is not UTF-8 text; left as it was.".to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(format!(
+                "config.json could not be read ({e}); left as it was."
+            ))
+        }
+    };
     let text = text.trim_start_matches('\u{feff}').trim();
     let mut config: Value = if text.is_empty() {
         json!({})
@@ -188,6 +201,13 @@ fn edit_config(data: &Path, change: impl FnOnce(&mut Vec<Value>)) -> Result<(), 
     change(&mut list);
     root.insert("allowed_folders".into(), Value::Array(list));
     std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    if file.exists() {
+        // The first change keeps the file as it was.
+        let keep = data.join("config.json.bak");
+        if !keep.exists() {
+            let _ = std::fs::copy(&file, keep);
+        }
+    }
     let side = data.join("config.json.new");
     std::fs::write(
         &side,
@@ -344,6 +364,26 @@ pub fn request_key(folder: &Path, what: &str) -> u64 {
     ))
 }
 
+pub enum Stop {
+    /// Nothing to end: this is the answer.
+    Said(&'static str),
+    /// A process to end: only the one that is still the same process.
+    End(Started),
+}
+
+/// Ends a started run's process tree and waits a moment for it to be gone.  Only a process Spine itself started, and
+/// only while it is still that process: a number that has since been reused is left alone.
+pub fn end_and_check(entry: &Started, now: f64) -> bool {
+    end_tree(entry.pid);
+    for _ in 0..20 {
+        if !alive(entry, now) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !alive(entry, now)
+}
+
 pub enum Reserved {
     Existing(String),
     Refused(&'static str),
@@ -438,20 +478,14 @@ impl Control {
     /// Decides at once whether a request may start, and notes it so a second identical one finds it.
     pub fn reserve(&mut self, key: u64, request: &str, window: bool, now: f64) -> Reserved {
         // Asking again, with the same request id or for the same thing already running, is not a second run.
-        let same = |s: &&Started| {
-            !s.cancelled
-                && alive(s, now)
-                && ((!request.is_empty() && s.request == request) || s.key == key)
-        };
+        let same = |s: &&Started| !s.cancelled && alive(s, now) && s.key == key;
         if let Some(found) = self.table.iter().find(same) {
             return Reserved::Existing(found.id.clone());
         }
         if !request.is_empty() {
-            if let Some(old) = self
-                .table
-                .iter()
-                .find(|s| s.request == request && now - s.at < 600.0 && !s.cancelled)
-            {
+            if let Some(old) = self.table.iter().find(|s| {
+                s.request == request && s.key == key && now - s.at < 600.0 && !s.cancelled
+            }) {
                 return Reserved::Existing(old.id.clone());
             }
         }
@@ -472,14 +506,18 @@ impl Control {
             window,
             ..Default::default()
         });
-        if self.table.len() > 60 {
-            let extra = self.table.len() - 60;
-            self.table.drain(..extra);
+        // The oldest finished ones go first; a run that is still going is never forgotten.
+        while self.table.len() > 60 {
+            match self.table.iter().position(|s| !alive(s, now)) {
+                Some(at) => self.table.remove(at),
+                None => break,
+            };
         }
         Reserved::New(id)
     }
 
-    pub fn commit(&mut self, id: &str, pid: u32) {
+    /// Notes the wrapper's process.  True when a stop was asked for while it was still starting: the caller ends it.
+    pub fn commit(&mut self, id: &str, pid: u32) -> bool {
         let created = Process::query(pid)
             .filter(Process::alive)
             .map_or(-1.0, |p| p.usage().created);
@@ -488,6 +526,7 @@ impl Control {
             s.created = created;
         }
         self.save();
+        self.table.iter().any(|s| s.id == id && s.cancelled)
     }
 
     /// The start did not happen: forget it, and let it not count against the rate.
@@ -497,28 +536,52 @@ impl Control {
         self.save();
     }
 
-    /// Ends the run's wrapper and everything it started.  Only a process Spine itself started, and only the one that
-    /// is still the same process: a number that has since been reused is left alone.
-    pub fn stop(&mut self, id: &str, now: f64) -> &'static str {
+    /// First half of stopping: decides, under the lock, what there is to end.  Nothing slow happens here.
+    pub fn begin_stop(&mut self, id: &str, now: f64) -> Stop {
         let Some(at) = self.table.iter().position(|s| s.id == id) else {
-            return "unknown";
+            return Stop::Said("unknown");
         };
         let entry = self.table[at].clone();
-        if entry.cancelled || !alive(&entry, now) {
-            return "not_running";
+        if entry.cancelled {
+            return Stop::Said("not_running");
         }
-        if entry.pid != 0 {
-            end_tree(entry.pid);
-            for _ in 0..20 {
-                if !alive(&entry, now) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
+        if entry.pid == 0 {
+            // Still being started: it is ended the moment its process is known (see `commit`).
+            if !alive(&entry, now) {
+                return Stop::Said("not_running");
             }
+            self.table[at].cancelled = true;
+            self.save();
+            return Stop::Said("stopped");
         }
-        self.table[at].cancelled = true;
+        if !alive(&entry, now) {
+            return Stop::Said("not_running");
+        }
+        Stop::End(entry)
+    }
+
+    /// Second half, after the process was ended outside the lock: only a run that is really gone counts as stopped.
+    pub fn finish_stop(&mut self, id: &str, gone: bool) -> &'static str {
+        if !gone {
+            return "still_running";
+        }
+        if let Some(s) = self.table.iter_mut().find(|s| s.id == id) {
+            s.cancelled = true;
+        }
         self.save();
         "stopped"
+    }
+
+    /// Ends the run's wrapper and everything it started, all in one go (for callers that hold no lock that matters).
+    #[cfg(test)]
+    pub fn stop(&mut self, id: &str, now: f64) -> &'static str {
+        match self.begin_stop(id, now) {
+            Stop::Said(said) => said,
+            Stop::End(entry) => {
+                let gone = end_and_check(&entry, now);
+                self.finish_stop(id, gone)
+            }
+        }
     }
 
     /// Everything the connector shows about what Spine started, newest first.
@@ -619,12 +682,19 @@ pub fn start_run(shared: &Shared, port: u16, p: &HashMap<String, String>) -> Val
     });
     match launched {
         Ok(pid) => {
-            {
+            let cancelled = {
                 let mut monitor = shared.lock();
-                monitor.control.commit(&id, pid);
+                let cancelled = monitor.control.commit(&id, pid);
                 if !title.is_empty() {
                     monitor.control.labels.insert(id.clone(), title);
                 }
+                cancelled
+            };
+            if cancelled {
+                // A stop arrived while it was starting.
+                end_tree(pid);
+                shared.push();
+                return json!({"ok": true, "run": id, "state": "cancelled"});
             }
             shared.push();
             json!({"ok": true, "run": id, "state": "starting", "window": window})
@@ -675,7 +745,7 @@ fn family(root: u32) -> Vec<(u32, String)> {
 /// Ends a process and what it started.  Children whose parent went first lose the link, so the family is written
 /// down before anything is ended, and whatever of it is still there afterwards (the same program under the same
 /// number) is ended too.
-fn end_tree(root: u32) {
+pub fn end_tree(root: u32) {
     let before = family(root);
     kill(root, true);
     for _ in 0..3 {
@@ -777,7 +847,9 @@ pub fn launch(l: &Launch) -> Result<u32, String> {
         let _ = send.send(text);
     });
     let Ok(text) = receive.recv_timeout(Duration::from_secs(8)) else {
-        let _ = child.kill();
+        // The starter and anything it already started: a run nobody tracks must not be left going.
+        end_tree(child.id());
+        let _ = child.wait();
         return Err("start_timeout".into());
     };
     let _ = child.wait();
@@ -971,6 +1043,11 @@ mod tests {
             "Fix Spine bugs \u{b7} Building Spine"
         );
         assert_eq!(plain_title("", "Tests"), "Tests");
+        assert_eq!(
+            plain_title("--", "--profile x"),
+            "profile x",
+            "never starts with a dash"
+        );
         assert_eq!(plain_title("A\r\nB\t", "  "), "A B");
         assert_eq!(plain_title(&"x".repeat(100), "y").chars().count(), 60);
     }
@@ -995,7 +1072,7 @@ mod tests {
         ));
         assert!(
             matches!(
-                control.reserve(2, "req", true, 102.0),
+                control.reserve(1, "req", true, 102.0),
                 Reserved::Existing(_)
             ),
             "same request id"
@@ -1073,6 +1150,97 @@ mod tests {
         assert!(other.try_wait().unwrap().is_none(), "left alone");
         let _ = other.kill();
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_stop_during_the_start_ends_the_run_the_moment_it_is_known() {
+        let data = temp("early");
+        let mut control = Control::load(&data);
+        let Reserved::New(id) = control.reserve(5, "", false, 100.0) else {
+            panic!()
+        };
+        assert!(matches!(
+            control.begin_stop(&id, 101.0),
+            Stop::Said("stopped")
+        ));
+        assert!(control.commit(&id, 4_000_001), "the caller must end it now");
+        assert!(matches!(
+            control.begin_stop(&id, 102.0),
+            Stop::Said("not_running")
+        ));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_run_that_will_not_end_is_not_called_stopped() {
+        let data = temp("stubborn");
+        let mut control = Control::load(&data);
+        let Reserved::New(id) = control.reserve(6, "", false, 100.0) else {
+            panic!()
+        };
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 > nul"])
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .unwrap();
+        control.commit(&id, child.id());
+        let now = monitor_core::text::now();
+        assert!(matches!(control.begin_stop(&id, now), Stop::End(_)));
+        assert_eq!(control.finish_stop(&id, false), "still_running");
+        assert!(
+            !control.entry(&id).unwrap().cancelled,
+            "still counted as going"
+        );
+        assert!(
+            matches!(control.begin_stop(&id, now), Stop::End(_)),
+            "and can be tried again"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_request_id_means_the_same_run_only_for_the_same_thing() {
+        let data = temp("request");
+        let mut control = Control::load(&data);
+        let Reserved::New(first) = control.reserve(1, "build", false, 100.0) else {
+            panic!()
+        };
+        assert!(
+            matches!(control.reserve(1, "build", false, 101.0), Reserved::Existing(id) if id == first)
+        );
+        assert!(
+            matches!(control.reserve(2, "build", false, 102.0), Reserved::New(_)),
+            "another folder or command"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_trusted_is_never_overwritten() {
+        let data = temp("utf16");
+        let folder = temp("utf16-folder");
+        let text: Vec<u8> = std::iter::once(0xFEFF_u16)
+            .chain(r#"{"port": 8770}"#.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(data.join("config.json"), &text).unwrap();
+        assert!(allow(&data, &folder.to_string_lossy(), false).is_err());
+        assert_eq!(
+            std::fs::read(data.join("config.json")).unwrap(),
+            text,
+            "left as it was"
+        );
+        // A good one is kept as config.json.bak before the first change.
+        std::fs::write(data.join("config.json"), r#"{"port": 8770}"#).unwrap();
+        allow(&data, &folder.to_string_lossy(), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(data.join("config.json.bak")).unwrap(),
+            r#"{"port": 8770}"#
+        );
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

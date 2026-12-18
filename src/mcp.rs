@@ -300,7 +300,12 @@ impl Mcp {
             TcpStream::connect_timeout(&address, Duration::from_millis(500)).map_err(|_| "down")?;
         s.set_read_timeout(Some(Duration::from_secs(read_seconds)))
             .map_err(|_| "down")?;
-        let token = crate::control::read_token(&self.data);
+        // The token goes only with a request that starts or ends something, never to whatever answers a read.
+        let token = if method == "POST" {
+            crate::control::read_token(&self.data)
+        } else {
+            String::new()
+        };
         write!(
             s,
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Monitor: 1\r\nX-Spine-Control: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -319,7 +324,8 @@ impl Mcp {
 
     /// Whether the monitor answers, without starting it.
     fn up(&self) -> bool {
-        self.get("/health").is_some_and(|v| v["app"] == "spine")
+        self.request("GET", "/health", 3)
+            .is_ok_and(|v| v["app"] == "spine")
     }
 
     /// The user pressed Stop (or Claude did): nothing brings Spine back but a deliberate start.
@@ -329,7 +335,8 @@ impl Mcp {
 
     /// Starts the monitor when nothing answers.
     fn running(&self) -> bool {
-        let ours = || self.get("/health").is_some_and(|v| v["app"] == "spine");
+        // A monitor that does not answer in a few seconds is not answering: never wait long for it.
+        let ours = || self.up();
         if ours() {
             return true;
         }
@@ -339,10 +346,14 @@ impl Mcp {
                 .creation_flags(NO_WINDOW)
                 .spawn();
         }
-        (0..30).any(|_| {
+        let end = std::time::Instant::now() + Duration::from_secs(12);
+        while std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(300));
-            ours()
-        })
+            if ours() {
+                return true;
+            }
+        }
+        false
     }
 
     fn view(&self) -> Value {

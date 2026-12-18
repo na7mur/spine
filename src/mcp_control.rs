@@ -50,7 +50,7 @@ const SPECS: [Spec; 7] = [
        ("window", "boolean", "Open a window for it on screen (default true).", &[]),
        ("request_id", "string", "Any text of yours; repeating it returns the same run.", &[])],
      &["folder"], false, false),
-    ("run_stop", "Ends a run Spine started, with everything it started. Stopping one that already ended is fine.",
+    ("run_stop", "Force-ends a run Spine started, with everything it started (no chance to clean up, so a half-finished git or install step may leave a lock). Stopping one that already ended is fine.",
      &[("run", "string", "The run id from run_start.", &[])], &["run"], false, true),
     ("run_wait", "Waits in one call, no polling, for the first error, a stall or the end of a run, then returns a short summary. If woke is timeout, nothing new: call again.",
      &[("run", "string", "The run id from run_start.", &[]),
@@ -123,6 +123,7 @@ fn hint(code: &str) -> Option<&'static str> {
         "python_not_found" => "Starting a run needs Python 3.10 or newer on this PC.",
         "too_many_runs" => "Three runs are already going. Wait for one or stop one.",
         "too_fast" => "Too many starts in a minute. Wait a little.",
+        "could_not_stop" => "The run is still going: it may need rights Spine lacks. Tell the user.",
         "no_such_folder" | "bad_folder" => "Give an existing folder on a local drive.",
         "give_a_profile_or_a_command" => "Give exactly one of profile or command.",
         "stopped" => "Spine was stopped on purpose. Call the service tool with action start.",
@@ -157,7 +158,7 @@ impl Mcp {
         if !self.running() {
             return failed("service_down");
         }
-        let health = self.get("/health").unwrap_or_default();
+        let health = self.request("GET", "/health", 3).unwrap_or_default();
         if health["control"].as_u64().unwrap_or(0) < 1 {
             let mut out = failed("update_needed");
             out["need"] = json!(NEED);
@@ -197,6 +198,11 @@ impl Mcp {
             "run_stop" => {
                 let q = query(&[("run", text("run"))]);
                 match self.request("POST", &format!("/run/stop?{q}"), 15) {
+                    Ok(said) if said["ok"] == true && said["result"] == "still_running" => {
+                        let mut out = failed("could_not_stop");
+                        out["run"] = said["run"].clone();
+                        out
+                    }
                     Ok(said) if said["ok"] == true => {
                         json!({"ok": true, "run": said["run"], "result": said["result"]})
                     }
@@ -323,7 +329,10 @@ impl Mcp {
     }
 
     fn service_status(&self) -> Value {
-        let health = self.get("/health").filter(|h| h["app"] == "spine");
+        let health = self
+            .request("GET", "/health", 3)
+            .ok()
+            .filter(|h| h["app"] == "spine");
         let up = health.is_some();
         let health = health.unwrap_or_default();
         json!({"ok": true, "up": up, "stopped_on_purpose": !up && self.stopped_on_purpose(),
@@ -386,7 +395,7 @@ impl Mcp {
             .arg("--stop")
             .creation_flags(NO_WINDOW)
             .status();
-        for _ in 0..40 {
+        for _ in 0..80 {
             if !self.up() {
                 let _ = std::fs::write(self.data.join("stopped"), "");
                 return json!({"ok": true, "up": false});

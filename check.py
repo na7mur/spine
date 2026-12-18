@@ -31,6 +31,8 @@ from pathlib import Path
 import slowness
 
 HERE = Path(__file__).resolve().parent
+# Nothing Spine starts may open a console window of its own.
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 DATA = Path(os.environ.get("SPINE_DATA") or Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Spine")
 
 
@@ -204,7 +206,7 @@ def remember_fix(note: str) -> bool:
 
 def changed_files(folder: Path) -> list[str]:
     def git(*args):
-        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True)
+        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, creationflags=NO_WINDOW)
         if done.returncode:
             raise SystemExit("affected needs a git repository: " + done.stderr.strip()[:200])
         return done.stdout.splitlines()
@@ -317,7 +319,7 @@ def tree_state(folder: str) -> str:
     out = b""
     for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"]):
         try:
-            done = subprocess.run(["git", "-C", folder, *args], capture_output=True)
+            done = subprocess.run(["git", "-C", folder, *args], capture_output=True, creationflags=NO_WINDOW)
         except OSError:
             return ""                               # no git on this PC
         if done.returncode:
@@ -613,6 +615,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         shell = isinstance(command, str)            # a command line from the project's own rules
         args = command if shell else [shutil.which(command[0]) or command[0], *command[1:]]
         child = subprocess.Popen(args, shell=shell, cwd=folder, stdout=out, stderr=err,
+                                 creationflags=NO_WINDOW if by_spine else 0,
                                  env={**{k: v for k, v in os.environ.items() if k not in ("SPINE_RUN_ID", "SPINE_NO_START")},
                                       "PYTHONUNBUFFERED": "1", "SPINE_DONE": ";".join(done or [])})
         held = kill_with_me(child) if by_spine else None
@@ -688,14 +691,22 @@ def start(argv: list[str]) -> int:
         print(json.dumps(fields), flush=True)
         return 0 if fields.get("ok") else 1
 
-    def after(flag: str) -> str:
-        return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else ""
-
-    cut = argv.index("--") if "--" in argv else len(argv)
-    folder, run_id, title = after("--in"), after("--id"), after("--title")
+    # Read in order, so a title that happens to look like a flag is still just a title.
+    values: dict[str, str] = {}
+    cut, i = len(argv), 0
+    while i < len(argv):
+        if argv[i] == "--":
+            cut = i
+            break
+        if argv[i] in ("--in", "--id", "--title", "--profile") and i + 1 < len(argv):
+            values[argv[i]] = argv[i + 1]
+            i += 2
+        else:
+            i += 1
+    folder, run_id, title = values.get("--in", ""), values.get("--id", ""), values.get("--title", "")
     if not Path(folder).is_dir() or not re.fullmatch(r"[0-9a-f]{16}", run_id):
         return answer(ok=False, error="bad_request")
-    name = after("--profile") if "--profile" in argv[:cut] else ""
+    name = values.get("--profile", "")
     if name:
         command, why = profile_command(folder, name)
         if why:
@@ -708,7 +719,8 @@ def start(argv: list[str]) -> int:
     if title:
         runner[3:3] = ["--title", title]
     env = dict(os.environ, SPINE_RUN_ID=run_id, SPINE_NO_START="1")
-    flags = 0x00000008 | 0x00000200 | 0x08000000 if os.name == "nt" else 0       # apart, own group, no window
+    # Own group and no window.  Not DETACHED_PROCESS: with no console at all, every command it runs would open its own.
+    flags = 0x00000200 | 0x08000000 if os.name == "nt" else 0
     for extra in (0x01000000, 0):                    # try to leave a job that would end it with Spine, else stay
         try:
             child = subprocess.Popen(runner, env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

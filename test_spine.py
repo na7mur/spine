@@ -85,6 +85,9 @@ class Profiles(unittest.TestCase):
         self.assertEqual(start("--in", self.folder + "-nope", "--id", "0123456789abcdef", "--profile", "full")[1]["error"], "bad_request")
         self.assertEqual(start("--in", self.folder, "--id", "0123456789abcdef", "--profile", "full")[1]["error"], "untrusted_profile")
         self.assertEqual(start("--in", self.folder, "--id", "0123456789abcdef")[1]["error"], "bad_request")
+        # A title that looks like an option is only a title: the profile is still the one asked for.
+        code, said = start("--in", self.folder, "--id", "0123456789abcdef", "--title", "--", "--profile", "full")
+        self.assertEqual(said["error"], "untrusted_profile")
 
     def test_a_run_named_by_spine_takes_that_number_once(self):
         os.environ["SPINE_RUN_ID"] = "0123456789abcdef"
