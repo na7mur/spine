@@ -12,3 +12,9 @@ list. By default only the named commands of a project's trusted `.spine.json` ru
 per-folder opt-in. Every request that starts or ends something needs a token kept in the user's own data folder, and
 the interface answers only 127.0.0.1 with the right host name and no web origin. Please report anything that goes
 beyond this.
+
+The limit of this: the list and the trust file are ordinary files of your user, and the command line is yours. A program
+that can run any command as you (an AI agent with an unrestricted shell, for example) can run `spine.exe --allow` or
+edit those files itself, and does not need Spine for that. The allowlist protects you from a client that only has
+Spine's tools, and from mistakes; it is not a barrier against something that already has your shell. Allow only
+folders you are happy for such a client to build in, and use `--any-command` sparingly.
