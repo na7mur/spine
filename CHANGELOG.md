@@ -11,6 +11,9 @@ Every version has its own release on the Releases page. Newest first.
 - Stopping a run ends the command and everything it started.
 - Fixed: after a failure notification, a request that was open at that moment was held for about 12 seconds.
 - Fixed: Stop could fail to end Spine if the program asking had already hung up. Connector calls now always come back in time, even when Spine does not answer.
+- Fixed before release: connecting never writes over a Claude Desktop settings file it cannot read, and disconnecting keeps a "spine" connector you pointed somewhere else; "connected" is no longer reported when the Claude Desktop part failed; a watch request says so when its list cannot be written.
+- Fixed before release: the checks that stop a failing run from reading as Passed now also catch `FAIL  name` lines, a second `unittest` or `pytest` step that gives no result, and a later test session that hides an earlier one's missing results. A locked history file no longer turns a pass into a failure.
+- Fixed before release: Stop ends only processes that really began under the run (a reused process number can no longer point at an unrelated program); a repeated request id gives a new run once the first has ended; the first error wakes a wait once, not on every call; a slow start is not reported as lost; Spine answers its health check even when busy; Python from the Microsoft Store is found; very long commands get a clear "too long" answer. The resume list shows an unfinished several-command run even when the command that ran passed.
 - Updating keeps working both ways: the 0.7.0 and 0.7.1 connectors work with 0.8.0, and the 0.8.0 connector tells an older Spine apart and says it needs updating.
 
 ## 0.7.1 (2026-12-17)

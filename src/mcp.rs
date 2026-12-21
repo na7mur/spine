@@ -296,6 +296,9 @@ impl Mcp {
     fn request(&self, method: &str, path: &str, read_seconds: u64) -> Result<Value, &'static str> {
         let port = self.port();
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        if path.len() > 12_000 {
+            return Err("too_long"); // the monitor reads 16 KB of request and a start sends its arguments in the path
+        }
         let mut s =
             TcpStream::connect_timeout(&address, Duration::from_millis(500)).map_err(|_| "down")?;
         s.set_read_timeout(Some(Duration::from_secs(read_seconds)))
@@ -315,6 +318,9 @@ impl Mcp {
         s.take(4_000_000)
             .read_to_string(&mut answer)
             .map_err(|_| "down")?;
+        if answer.starts_with("HTTP/1.1 413") {
+            return Err("too_long");
+        }
         if answer.starts_with("HTTP/1.1 403") {
             return Err("refused");
         }
@@ -605,7 +611,7 @@ impl Mcp {
                     .unwrap_or_default();
                 let runs: Vec<Value> = saved
                     .values()
-                    .filter(|e| e["exit"] != 0)
+                    .filter(|e| e["exit"] != 0 || e["pending"].as_bool() == Some(true))
                     .map(|e| json!({"name": e["name"], "when": e["when"], "done": e["done"], "failed": e["failed"]}))
                     .collect();
                 json!({"unfinished": runs, "how": "In the project folder run: check.py resume (add --dry to see it first)."})
@@ -699,7 +705,12 @@ impl Mcp {
         let full = full.to_string_lossy().into_owned();
         if !self.watched().contains(&full) {
             let _ = std::fs::create_dir_all(&self.data);
-            monitor_core::incidents::append(&self.data.join("watch.txt"), &format!("{full}\n"));
+            if !monitor_core::incidents::try_append(
+                &self.data.join("watch.txt"),
+                &format!("{full}\n"),
+            ) {
+                return json!({"watching": false, "why": "Spine could not write its list of watched files."});
+            }
         }
         json!({"watching": true, "note": "The file may appear later. Spine picks it up within a few seconds."})
     }

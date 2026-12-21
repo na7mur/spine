@@ -258,6 +258,15 @@ impl Shared {
         self.monitor.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The monitor if nobody is using it just now.  For answers that must never wait (health).
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, Monitor>> {
+        match self.monitor.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     pub fn push(&self) {
         *self.version.lock().unwrap_or_else(|p| p.into_inner()) += 1;
         self.changed.notify_all();
@@ -991,7 +1000,7 @@ impl Monitor {
         let Some(r) = self.run_numbered(hex) else {
             let state = match &started {
                 Some(s) if s.cancelled => "cancelled",
-                Some(s) if at - s.at < 30.0 => "starting",
+                Some(s) if at - s.at < 30.0 || crate::control::wrapper_alive(s) => "starting",
                 Some(_) => "lost",
                 None => "unknown",
             };

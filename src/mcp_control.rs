@@ -126,6 +126,10 @@ fn hint(code: &str) -> Option<&'static str> {
         "could_not_stop" => "The run is still going: it may need rights Spine lacks. Tell the user.",
         "no_such_folder" | "bad_folder" => "Give an existing folder on a local drive.",
         "give_a_profile_or_a_command" => "Give exactly one of profile or command.",
+        "too_long" => "The command is too long to send. Put it in a script file in the project and run that.",
+        "garbled" => "Spine did not answer properly just now. Try again in a moment.",
+        "start_timeout" | "start_failed" | "check_py_not_found" => "The run could not be started. Spine's check script may be missing or Python too old: tell the user.",
+        "unknown_run" => "No run of that number is known to Spine.",
         "stopped" => "Spine was stopped on purpose. Call the service tool with action start.",
         _ => return None,
     })
@@ -144,6 +148,7 @@ impl Mcp {
         match why {
             "down" => failed("service_down"),
             "refused" => failed("refused"),
+            "too_long" => failed("too_long"),
             _ => failed("garbled"),
         }
     }
@@ -158,7 +163,11 @@ impl Mcp {
         if !self.running() {
             return failed("service_down");
         }
-        let health = self.request("GET", "/health", 3).unwrap_or_default();
+        // A monitor that is merely slow to answer is not an old one.
+        let health = match self.request("GET", "/health", 3) {
+            Ok(health) => health,
+            Err(why) => return self.down_or(why),
+        };
         if health["control"].as_u64().unwrap_or(0) < 1 {
             let mut out = failed("update_needed");
             out["need"] = json!(NEED);

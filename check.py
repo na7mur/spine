@@ -423,18 +423,22 @@ DOTS = re.compile(r"^(?=[.FE]|[sxX]+[.FE])[.FsxXE]+(?:\s+\[\s*\d+%\])?$")
 FAILURE = re.compile(r"^error\[E\d+\]:|^error: (?:could not compile|test failed|aborting)|^npm ERR!|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|^--- FAIL:"
                      r"|^Tests:\s+\d+ failed|^Build FAILED|^FAILURE: Build failed|^BUILD FAILED"
                      r"|FullyQualifiedErrorId(?!\s*:\s*NativeCommandError)"
-                     r"|^FAIL \[|^Summary \[.*\b[1-9]\d* failed"
+                     r"|^FAIL \[|^FAIL  |^Summary \[.*\b[1-9]\d* failed"
                      r"|^make(?:\[\d+\])?: \*\*\* |^CMake Error|^panic: |^Unhandled exception|^\S+:\d+:\d+: (?:fatal )?error: |^error: (?:failed to|linking|linker|subprocess)")
 EXECUTED = ("passed", "failed", "error", "errors", "xfailed", "xpassed")
 
 
 def unlisted_tools(command: str) -> list[str]:
-    """The test tools the command asks to run tests, not merely to list, build or name their version."""
+    """The test tools the command asks to run tests, not merely to list, build or name their version.  A tool named in
+    two steps joined by && or ; is listed twice: each of those steps must give its own result."""
     found = []
-    for part in re.split(r"&&|\|\||[;&|\n]", command):
-        if re.search(LISTING, part):
-            continue
-        found += [name for name, pattern in TEST_TOOLS.items() if re.search(pattern, part)]
+    for step in re.split(r"&&|;|\n", command):
+        names = set()
+        for part in re.split(r"\|\||[&|]", step):
+            if re.search(LISTING, part):
+                continue
+            names |= {name for name, pattern in TEST_TOOLS.items() if re.search(pattern, part)}
+        found += sorted(names)
     return found
 
 
@@ -442,6 +446,8 @@ def doubt(log: Path, command: str) -> str:
     """Why an exit code of 0 does not prove the tests passed; empty when nothing speaks against it."""
     collected = results = executed = deselected = summaries = cargo_started = cargo_ended = unit_total = unit_ends = 0
     sessions = 0                                    # pytest sessions with a header and no result line yet
+    s_collected = s_results = s_deselected = 0      # the same counts for the session in progress alone
+    s_from = gap = False
     orphaned = False
     from_collect = failed = unfinished = False
     for path in (log, log.with_suffix(".err")):
@@ -455,16 +461,21 @@ def doubt(log: Path, command: str) -> str:
                     if found := re.match(r"(?:collecting[ .]*)?collected (\d+) items?", line):
                         last = int(found[1])
                         collected += last
-                        from_collect = True
+                        s_collected += last
+                        from_collect = s_from = True
                     elif found := re.match(r"\d+ workers? \[(\d+) items?\]", line):
                         collected += int(found[1])
+                        s_collected += int(found[1])
                     elif re.match(r"=+ test session starts =+$", line):
                         orphaned |= dots                        # a quiet run before this one never finished
                         sessions, dots = sessions + 1, False
                         last = 0
+                        s_collected = s_results = s_deselected = 0
+                        s_from = False
                     elif PYTEST_LISTED.match(line):
                         sessions, dots = max(sessions - line.startswith("="), 0), False
                         collected -= last
+                        s_collected -= last
                         last = 0
                     elif found := PYTEST_END.match(line):
                         summaries += 1
@@ -474,10 +485,16 @@ def doubt(log: Path, command: str) -> str:
                             word = word.strip()
                             if word in EXECUTED or word == "skipped":
                                 results += int(number)
+                                s_results += int(number)
                                 executed += int(number) if word != "skipped" else 0
                                 failed |= word in ("failed", "error", "errors")
                             elif word == "deselected":
                                 deselected += int(number)
+                                s_deselected += int(number)
+                        # Each session must account for its own tests: a later one cannot make up for an earlier gap.
+                        gap |= bool(s_collected) and s_results + (s_deselected if s_from else 0) < s_collected
+                        s_collected = s_results = s_deselected = 0
+                        s_from = False
                     elif found := re.match(r"running (\d+) tests?$", line):
                         cargo_started += 1
                     elif line.startswith("test result: "):
@@ -503,14 +520,15 @@ def doubt(log: Path, command: str) -> str:
         unfinished |= dots
     if failed:
         return "The output shows a failure, but the command still reported success."
-    if collected and results + (deselected if from_collect else 0) < collected:
+    if gap or collected and results + (deselected if from_collect else 0) < collected:
         return f"{collected} tests were collected but only {results} reported a result."
     if cargo_started > cargo_ended:
         return "A Rust test program stopped before giving its result."
     if orphaned or sessions or unfinished:
         return "A pytest run started and never gave its result line (-qq hides it: use one -q at most)."
     seen = {"pytest": summaries, "cargo": cargo_ended, "unittest": unit_ends}
-    missing = [name for name in unlisted_tools(command) if not seen[name]]
+    wanted = unlisted_tools(command)
+    missing = [name for name in dict.fromkeys(wanted) if seen[name] < wanted.count(name)]
     if missing:
         return f"A {missing[0]} run ended without its result line."
     if not executed + unit_total and (summaries or cargo_started or unit_ends):
@@ -644,7 +662,10 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     save_checkpoint(key, entry)
     if code and (entry["done"] or failures):
         print("saved: `check.py resume` continues from here")
-    slow = slowness.report(DATA, run_id, slowness.opaque(here, str(entry["command"]), profile), log, took, code or (2 if unproven else 0), verify)
+    try:
+        slow = slowness.report(DATA, run_id, slowness.opaque(here, str(entry["command"]), profile), log, took, code or (2 if unproven else 0), verify)
+    except OSError:
+        slow = None                                # a locked history file is not the command's failure
     failed = seen.get("tests", {}).get("failed", 0)
     print(f"exit {code}" + (f", {failed} test(s) failed" if failed else ""))
     if unproven:
@@ -660,7 +681,10 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     elif code:                                     # the monitor could not say: the end of each stream
         for path in (log, log.with_suffix(".err")):
             print("\n".join(tail(path)))
-    said = slowness.line(slow, slowness.load(DATA / "slowness" / "names.json", {}))
+    try:
+        said = slowness.line(slow, slowness.load(DATA / "slowness" / "names.json", {})) if slow else ""
+    except OSError:
+        said = ""
     if said:
         print(said)
     # `more`: the caller has further commands, and being one part of them is not this command's failure.

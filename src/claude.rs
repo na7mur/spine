@@ -91,9 +91,15 @@ fn desktop_configs() -> Vec<PathBuf> {
 }
 
 /// Adds or removes the "spine" connector, leaving everything else in the file as it was.  A file that is not valid
-/// JSON is never touched, and the first change keeps a copy beside it.
+/// JSON is never touched, and the first change keeps a copy beside it.  A file that exists but cannot be read (locked,
+/// not UTF-8) is not an empty file: only a missing one is.  Removing leaves a "spine" entry that points somewhere other
+/// than Spine's own program alone: the person put it there.
 fn edit_config(file: &Path, entry: Option<&serde_json::Value>) -> bool {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return false,
+    };
     let had = text.trim_start_matches('\u{feff}').trim();
     let had = serde_json::from_str::<serde_json::Value>(had).ok();
     let trimmed = text.trim_start_matches('\u{feff}').trim();
@@ -116,12 +122,16 @@ fn edit_config(file: &Path, entry: Option<&serde_json::Value>) -> bool {
             servers.insert("spine".into(), entry.clone());
         }
         None => {
-            let gone = root
-                .get_mut("mcpServers")
-                .and_then(|s| s.as_object_mut())
-                .and_then(|s| s.remove("spine"));
-            if gone.is_none() {
-                return true;
+            let servers = root.get_mut("mcpServers").and_then(|s| s.as_object_mut());
+            let ours = servers
+                .as_ref()
+                .and_then(|s| s.get("spine"))
+                .is_some_and(is_spines_entry);
+            if !ours {
+                return true; // nothing of ours there, or the person pointed the name elsewhere
+            }
+            if let Some(servers) = servers {
+                servers.remove("spine");
             }
         }
     }
@@ -134,6 +144,15 @@ fn edit_config(file: &Path, entry: Option<&serde_json::Value>) -> bool {
         return false;
     }
     serde_json::to_string_pretty(&config).is_ok_and(|new| std::fs::write(file, new).is_ok())
+}
+
+/// A connector entry made by Spine: its own program started with `--mcp`.
+fn is_spines_entry(entry: &serde_json::Value) -> bool {
+    let program = entry["command"].as_str().map(Path::new);
+    program
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("spine.exe"))
+        && entry["args"] == serde_json::json!(["--mcp"])
 }
 
 /// Ordinary chats in the desktop app, on any plan, can then ask Spine about builds.
@@ -165,6 +184,17 @@ fn registered(file: &Path, server: &Path) -> bool {
         })
 }
 
+/// Claude Code has no "spine" server, or one that is Spine's own program.  An unreadable file counts as ours to leave.
+fn spine_entry_is_ours(file: &Path) -> bool {
+    match std::fs::read_to_string(file) {
+        Err(problem) => problem.kind() == std::io::ErrorKind::NotFound,
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|c| {
+            let spine = &c["mcpServers"]["spine"];
+            spine.is_null() || is_spines_entry(spine)
+        }),
+    }
+}
+
 /// `app` is Spine's install folder.  Returns false when something could not be done.
 pub fn connect(app: &Path, remove: bool) -> bool {
     let marker = app.join("connected.txt");
@@ -182,11 +212,13 @@ pub fn connect(app: &Path, remove: bool) -> bool {
     // Registered already: removing and adding again would leave a moment with no connector.
     let there = !remove && registered(&env("USERPROFILE").join(".claude.json"), &server);
     let program = claude();
-    if let Some(program) = program.as_ref().filter(|_| !there) {
+    // Disconnecting takes out only a "spine" entry that is ours, not one the person pointed somewhere else.
+    let user_own = remove && !spine_entry_is_ours(&env("USERPROFILE").join(".claude.json"));
+    if let Some(program) = program.as_ref().filter(|_| !there && !user_own) {
         let args = ["mcp", "remove", "--scope", "user", "spine"].map(std::ffi::OsStr::new);
         quiet(program, &args);
     }
-    let mut ok = true;
+    let mut ok = connected_desktop;
     for (name, source) in PARTS {
         let to = skills.join(name);
         if to.exists() && !ours(&to) {
@@ -243,17 +275,17 @@ mod tests {
         .is_ok());
         assert!(edit_config(
             &file,
-            Some(&serde_json::json!({"command": "python"}))
+            Some(&serde_json::json!({"command": "C:/x/spine.exe", "args": ["--mcp"]}))
         ));
         let added = read().unwrap_or_default();
-        assert_eq!(added["mcpServers"]["spine"]["command"], "python");
+        assert_eq!(added["mcpServers"]["spine"]["command"], "C:/x/spine.exe");
         assert_eq!(added["preferences"]["a"], 1);
         // Connecting again with the same entry writes nothing.
         let packed = serde_json::to_string(&added).unwrap_or_default();
         assert!(std::fs::write(&file, &packed).is_ok());
         assert!(edit_config(
             &file,
-            Some(&serde_json::json!({"command": "python"}))
+            Some(&serde_json::json!({"command": "C:/x/spine.exe", "args": ["--mcp"]}))
         ));
         assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), packed);
         let server = Path::new("x").join("spine.exe");
@@ -273,6 +305,36 @@ mod tests {
             std::fs::read_to_string(&file).unwrap_or_default(),
             "not json"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_config_is_left_alone_and_a_changed_connector_is_kept() {
+        let dir = std::env::temp_dir().join(format!("spine-config2-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let file = dir.join("claude_desktop_config.json");
+        let entry = serde_json::json!({"command": "C:/x/spine.exe", "args": ["--mcp"]});
+        // A file that is not UTF-8 is not an empty file: it stays byte for byte, connecting or disconnecting.
+        let odd: Vec<u8> = vec![0xff, 0xfe, b'{', 0, b'}', 0];
+        assert!(std::fs::write(&file, &odd).is_ok());
+        assert!(!edit_config(&file, Some(&entry)));
+        assert!(!edit_config(&file, None));
+        assert_eq!(std::fs::read(&file).unwrap_or_default(), odd);
+        assert!(!dir.join("claude_desktop_config.json.spine-backup").exists());
+        // A missing file is made.
+        let _ = std::fs::remove_file(&file);
+        assert!(edit_config(&file, Some(&entry)));
+        assert!(std::fs::read_to_string(&file).is_ok_and(|t| t.contains("spine.exe")));
+        // Disconnecting takes out Spine's own entry but keeps one the person pointed elsewhere.
+        assert!(std::fs::write(
+            &file,
+            r#"{"mcpServers":{"spine":{"command":"node","args":["mine.js"]}}}"#
+        )
+        .is_ok());
+        assert!(edit_config(&file, None));
+        assert!(std::fs::read_to_string(&file).is_ok_and(|t| t.contains("mine.js")));
+        assert!(spine_entry_is_ours(&dir.join("missing.json")));
+        assert!(!spine_entry_is_ours(&file));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

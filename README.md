@@ -121,8 +121,9 @@ off until *you* allow a folder, once, from a command line:
 Claude can then start only the named commands in that project's trusted `.spine.json` (`full`, or the keys under
 `commands`). To let it run any command in a folder, add `--any-command`. `--disallow` removes a folder and `--allowed`
 lists them. Claude cannot change this list: only you can, here. At most three runs go at once, Spine itself never
-deletes a file (a command you allow runs as you, so allow only what you trust), and the interface answers only programs
-on this PC that can read your Spine data folder. After you press Stop, Spine stays stopped until Claude calls the
+deletes a file (a command you allow runs as you, so allow only what you trust). Starting or stopping a run needs a key
+kept in your Spine data folder, so only programs on this PC that can read it can do that. When a run Claude started
+ends, anything the command left running ends with it. After you press Stop, Spine stays stopped until Claude calls the
 service tool's `start`.
 
 Because the client may be someone else's service, every answer has paths, file and test names, tokens, e-mail

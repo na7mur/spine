@@ -14,13 +14,17 @@ pub struct Incidents {
 }
 
 pub fn append(path: &Path, text: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    let _ = try_append(path, text);
+}
+
+/// Like `append`, and says whether the text was written.
+pub fn try_append(path: &Path, text: &str) -> bool {
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-    {
-        let _ = f.write_all(text.as_bytes());
-    }
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .is_ok()
 }
 
 fn s<'a>(item: &'a Value, key: &str) -> &'a str {

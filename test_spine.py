@@ -100,6 +100,16 @@ class Profiles(unittest.TestCase):
         finally:
             os.environ.pop("SPINE_RUN_ID", None)
 
+    def test_a_locked_history_file_does_not_turn_a_pass_into_a_failure(self):
+        def locked(*args, **kwargs):
+            raise PermissionError("history is locked")
+        real, slowness.report = slowness.report, locked
+        try:
+            code = check.run_watched(self.folder, [sys.executable, "-c", "print(1)"], "locked")
+        finally:
+            slowness.report = real
+        self.assertEqual(code, 0)
+
 
 class Rules(unittest.TestCase):
     def test_project_commands_need_trust_and_again_after_a_change(self):
@@ -164,6 +174,24 @@ class Doubt(unittest.TestCase):
                      "error: failed to run custom build command\n", "error: subprocess-exited-with-error\n"):
             self.assertTrue(self.verdict(text), text)
         self.assertEqual(self.verdict("0 errors\nwarning: unused\n"), "")
+
+    def test_every_step_of_a_chained_command_needs_its_own_result(self):
+        two = "python -m unittest a && python -m unittest b"
+        one = "Ran 1 test in 0.1s\n\nOK\n"
+        self.assertTrue(self.verdict("", two, errors=one))
+        self.assertEqual(self.verdict("", two, errors=one * 2), "")
+        self.assertTrue(self.verdict("1 passed in 1s\n", "pytest a; pytest b"))
+        self.assertEqual(self.verdict("1 passed in 1s\n", "pytest a | tee out.txt"), "")
+
+    def test_a_later_session_cannot_cover_an_earlier_gap(self):
+        head = "==== test session starts ====\n"
+        short = head + "collected 3 items\n==== 2 passed in 1s ====\n"
+        full = head + "collected 2 items\n==== 3 passed in 1s ====\n"
+        self.assertTrue(self.verdict(short + full))
+        self.assertEqual(self.verdict(full.replace("3 passed", "2 passed") + short.replace("2 passed", "3 passed")), "")
+
+    def test_the_smoke_check_failure_line_is_a_failure(self):
+        self.assertTrue(self.verdict("FAIL  smoke\n"))
 
     def test_listing_is_only_the_tools_own_business(self):
         self.assertTrue(self.verdict("", "python -m pytest tests && git --version"))

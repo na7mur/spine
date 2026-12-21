@@ -179,6 +179,15 @@ fn serve(
             }
         }
     }
+    if reader.get_ref().limit() == 0 {
+        // The request ran into the size cap: say so, rather than a "no" that looks like a missing token.
+        return reply(
+            &mut stream,
+            "413 Payload Too Large",
+            "text/plain",
+            b"too long",
+        );
+    }
     let mut words = request.split_whitespace();
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     // Only this PC, by this name: stops another website from reading the API through DNS tricks.
@@ -218,7 +227,7 @@ fn serve(
         }
         ("GET", "/health") => {
             json!({"ok": true, "app": "spine", "version": env!("CARGO_PKG_VERSION"), "uptime": text::round(now() - started),
-                   "control": control::LEVEL, "runs": shared.lock().control.live(now()).len()})
+                   "control": control::LEVEL, "runs": shared.try_lock().map(|m| m.control.live(now()).len())})
         }
         ("GET", "/help") => json!({
             "GET /status": "state, step, percent, seconds left, alerts, this run's problems",
@@ -356,8 +365,24 @@ fn main_window(action: &str) -> serde_json::Value {
     }
 }
 
+/// Runs whose first error a wait has already woken for: that happens once, so a second wait goes on to the end.
+static TOLD_ERROR: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that the first error of `run` has been reported; true when it had not been before.
+fn tell_error_once(run: &str) -> bool {
+    let mut told = TOLD_ERROR.lock().unwrap_or_else(|e| e.into_inner());
+    if told.iter().any(|r| r == run) {
+        return false;
+    }
+    if told.len() >= 200 {
+        told.remove(0);
+    }
+    told.push(run.to_string());
+    true
+}
+
 /// Holds the request until the run ends, shows its first error or stalls, or the time is up: one call, no polling.
-/// `until=end` ignores errors and stalls.
+/// `until=end` ignores errors and stalls.  The first error wakes a wait once; asking again waits for what is new.
 fn wait_for_run(
     shared: &Shared,
     p: &std::collections::HashMap<String, String>,
@@ -366,6 +391,7 @@ fn wait_for_run(
     let seconds = p
         .get("seconds")
         .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| s.is_finite())
         .unwrap_or(30.0)
         .clamp(1.0, 540.0);
     let only_end = p.get("until").is_some_and(|u| u == "end");
@@ -385,7 +411,7 @@ fn wait_for_run(
         let waiting = state == "running" || state == "starting";
         let why = if !waiting {
             Some("end")
-        } else if !only_end && !brief["first_error"].is_null() {
+        } else if !only_end && !brief["first_error"].is_null() && tell_error_once(&hex) {
             Some("error")
         } else if !only_end && stalls.iter().any(|s| !before_stalls.contains(s)) {
             Some("stall")

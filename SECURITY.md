@@ -9,8 +9,9 @@ The built-in connector's reading tools run nothing. Its control tools (0.8.0) ca
 runs, and open and close Spine's windows, and nothing else. Starting a run works only in a folder the person has
 allowed from the command line (`spine.exe --allow`); neither the connector nor the local interface can change that
 list. By default only the named commands of a project's trusted `.spine.json` run; raw commands need a second,
-per-folder opt-in. Every request that starts or ends something needs a token kept in the user's own data folder, and
-the interface answers only 127.0.0.1 with the right host name and no web origin. Please report anything that goes
+per-folder opt-in. Every request that starts or stops a run, or names or opens a window, needs a token kept in the user's own data
+folder. Every other request (reading, and Spine's own Stop) needs no token but still comes only from this PC, with the
+right host name and no web origin. A program on this PC running as another user cannot read the token. Please report anything that goes
 beyond this.
 
 The limit of this: the list and the trust file are ordinary files of your user, and the command line is yours. A program

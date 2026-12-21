@@ -409,6 +409,11 @@ fn alive(entry: &Started, now: f64) -> bool {
             .is_some_and(|p| p.alive() && (p.usage().created - entry.created).abs() < 3.0)
 }
 
+/// The wrapper of a started run is still there: a slow start (a big repository) is not a lost one.
+pub fn wrapper_alive(entry: &Started) -> bool {
+    entry.pid != 0 && alive(entry, monitor_core::text::now())
+}
+
 fn new_id() -> String {
     make_token()[..16].to_string()
 }
@@ -483,8 +488,13 @@ impl Control {
             return Reserved::Existing(found.id.clone());
         }
         if !request.is_empty() {
+            // Only while it is going: the same request id after the run ended is a new run, never a stale result.
             if let Some(old) = self.table.iter().find(|s| {
-                s.request == request && s.key == key && now - s.at < 600.0 && !s.cancelled
+                s.request == request
+                    && s.key == key
+                    && now - s.at < 600.0
+                    && !s.cancelled
+                    && alive(s, now)
             }) {
                 return Reserved::Existing(old.id.clone());
             }
@@ -721,16 +731,27 @@ fn kill(pid: u32, with_children: bool) {
         .status();
 }
 
-/// `root` and everything under it, as (pid, program name).
+/// When a process began, in seconds.  None when it cannot be asked (it has just ended).
+fn began(pid: u32) -> Option<f64> {
+    monitor_core::win::Process::query(pid).map(|p| p.usage().created)
+}
+
+/// `root` and everything under it, as (pid, program name).  A process counts as a child only when it began after
+/// its parent: the parent number of a process can name one that ended long ago and was numbered again since.
 fn family(root: u32) -> Vec<(u32, String)> {
     let all = monitor_core::win::processes();
     let mut found = vec![root];
     let mut i = 0;
     while i < found.len() {
         let at = found[i];
+        let parent_began = began(at);
         let kids: Vec<u32> = all
             .iter()
             .filter(|p| p.1 == at && !found.contains(&p.0))
+            .filter(|p| match (parent_began, began(p.0)) {
+                (Some(parent), Some(child)) => child + 0.001 >= parent,
+                _ => false,
+            })
             .map(|p| p.0)
             .collect();
         found.extend(kids);
@@ -747,7 +768,11 @@ fn family(root: u32) -> Vec<(u32, String)> {
 /// number) is ended too.
 pub fn end_tree(root: u32) {
     let before = family(root);
-    kill(root, true);
+    // One by one, never `/T`: that walks parent numbers alone and could end an unrelated process.
+    kill(root, false);
+    for (pid, _) in before.iter().filter(|p| p.0 != root) {
+        kill(*pid, false);
+    }
     for _ in 0..3 {
         std::thread::sleep(Duration::from_millis(100));
         let now = monitor_core::win::processes();
@@ -763,13 +788,25 @@ pub fn end_tree(root: u32) {
     }
 }
 
-/// Python for check.py.  The Microsoft Store stub in WindowsApps is not Python and would open the Store.
+/// Python for check.py.  In WindowsApps sits either the Microsoft Store's real Python or a stub that opens the Store:
+/// only one that answers `--version` as Python counts.
 pub fn find_python() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .filter(|dir| !dir.to_string_lossy().to_lowercase().contains("windowsapps"))
         .flat_map(|dir| ["python.exe", "py.exe"].map(|n| dir.join(n)))
-        .find(|p| p.is_file())
+        .filter(|p| p.is_file())
+        .find(|p| {
+            !p.to_string_lossy().to_lowercase().contains("windowsapps") || answers_as_python(p)
+        })
+}
+
+fn answers_as_python(program: &Path) -> bool {
+    Command::new(program)
+        .arg("--version")
+        .creation_flags(NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"Python"))
 }
 
 /// check.py: beside the program when installed, else two folders up from `target\release` (a build from source).

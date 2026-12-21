@@ -384,6 +384,14 @@ def main():
         said, _ = c.call("window", action="close", target="main")
         check(said["ok"] and said["window"] == "closed", "and closes")
 
+    # An unfinished several-command run is offered for resuming even though the command that ran passed.
+    (DATA / "checkpoints.json").write_text(json.dumps({
+        "a": {"name": "half", "when": "now", "done": ["1"], "failed": [], "exit": 0, "pending": True},
+        "b": {"name": "whole", "when": "now", "done": [], "failed": [], "exit": 0, "pending": False}}), "utf-8")
+    said, _ = c.call("resume_plan")
+    names = [e["name"] for e in said.get("unfinished", [])]
+    check(names == ["half"], f"resume_plan lists an unfinished run that exited 0, and only that ({names})")
+
     c.call("service", action="stop", force=True)
     time.sleep(1.0)
     if up():
