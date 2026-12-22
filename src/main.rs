@@ -337,8 +337,12 @@ fn serve(
         ("GET", "/runs") => shared.lock().runs_list(),
         ("GET", "/errors/latest") => shared.lock().latest_error(),
         ("GET", "/slow") => shared.lock().slow(),
-        ("GET", "/view") => shared.lock().view(&value),
-        ("GET", "/task") => shared.lock().task_view(&value),
+        ("GET", "/view") => with_theme(shared.lock().view(&value), data),
+        ("GET", "/task") => with_theme(shared.lock().task_view(&value), data),
+        ("POST", "/theme") => {
+            let mode = params(query).remove("mode").unwrap_or_default();
+            json!({"ok": save_theme(data, &mode), "theme": saved_theme(data)})
+        }
         ("POST", "/task/done") => {
             shared.lock().windows.ended(&value);
             json!({"ok": true})
@@ -456,6 +460,40 @@ fn serve(
         "application/json",
         text::hide_secrets_in(body).to_string().as_bytes(),
     )
+}
+
+/// The look the person chose for every Spine window and the web page: "light", "dark", or "auto" (follow Windows).
+fn saved_theme(data: &std::path::Path) -> &'static str {
+    let v: serde_json::Value = std::fs::read_to_string(data.join("window-theme.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    match v["theme"].as_str() {
+        Some("light") => "light",
+        Some("dark") => "dark",
+        _ => "auto",
+    }
+}
+
+fn save_theme(data: &std::path::Path, mode: &str) -> bool {
+    match mode {
+        "light" | "dark" => std::fs::write(
+            data.join("window-theme.json"),
+            json!({"theme": mode}).to_string(),
+        )
+        .is_ok(),
+        // Back to following Windows: no file at all, as before anyone chose.
+        "auto" => {
+            let _ = std::fs::remove_file(data.join("window-theme.json"));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn with_theme(mut view: serde_json::Value, data: &std::path::Path) -> serde_json::Value {
+    view["theme"] = json!(saved_theme(data));
+    view
 }
 
 /// A program started while a request is open (a notification, a window, a run) must not keep that connection open

@@ -290,21 +290,80 @@ const LIGHT: Palette = Palette {
     dark: false,
 };
 
-static THEME: std::sync::OnceLock<&'static Palette> = std::sync::OnceLock::new();
+/// The person's choice of look: 0 follows Windows, 1 is light, 2 is dark.  Set from the saved choice, which every window
+/// reads from the monitor, so one press changes them all.
+static CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static WINDOWS_LIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// The colours in use: the Windows app theme, read once.
+/// The colours in use.  Windows' high-contrast mode wins over any choice; then the person's own choice; else the
+/// Windows app theme (read once).
 pub fn pal() -> &'static Palette {
-    THEME.get_or_init(|| if light_theme() { &LIGHT } else { &DARK })
+    if light_now() {
+        &LIGHT
+    } else {
+        &DARK
+    }
 }
 
-fn light_theme() -> bool {
-    // SPINE_THEME=light or dark picks one for screenshots and tests; otherwise the Windows setting decides.
+/// Applies a saved choice ("light", "dark", anything else follows Windows); true when it changed what is shown.
+pub fn set_theme(mode: &str) -> bool {
+    let wanted = match mode {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    };
+    CHOICE.swap(wanted, std::sync::atomic::Ordering::Relaxed) != wanted
+}
+
+/// What the person chose: "light", "dark" or "auto" (follow Windows).
+pub fn theme_choice() -> &'static str {
+    match CHOICE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "light",
+        2 => "dark",
+        _ => "auto",
+    }
+}
+
+pub fn light_now() -> bool {
+    // SPINE_THEME=light or dark picks one for screenshots and tests.
     match std::env::var("SPINE_THEME").as_deref() {
         Ok("light") => return true,
         Ok("dark") => return false,
         _ => {}
     }
+    let windows = *WINDOWS_LIGHT.get_or_init(light_theme);
+    if high_contrast() {
+        return windows;
+    }
+    match CHOICE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => windows,
+    }
+}
+
+/// Windows' high-contrast mode is on: its colours, not a choice made here, decide.
+pub fn high_contrast() -> bool {
+    #[repr(C)]
+    struct HighContrast {
+        size: u32,
+        flags: u32,
+        scheme: *const u16,
+    }
+    let mut info = HighContrast {
+        size: std::mem::size_of::<HighContrast>() as u32,
+        flags: 0,
+        scheme: std::ptr::null(),
+    };
+    // SAFETY: SPI_GETHIGHCONTRAST fills a live structure of the size it is told.
+    let ok = unsafe {
+        SystemParametersInfoW(0x42, info.size, (&mut info as *mut HighContrast).cast(), 0)
+    };
+    ok != 0 && info.flags & 1 != 0
+}
+
+fn light_theme() -> bool {
     let (sub, name) = (
         wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
         wide("AppsUseLightTheme"),
