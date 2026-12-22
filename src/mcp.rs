@@ -143,6 +143,42 @@ fn signature(reason: &str) -> String {
     cut(re!(r"\s+").replace_all(&text, " ").trim(), 200).to_string()
 }
 
+/// Failure text too bare to say what went wrong ("error", "build failed", "exit code #"): a fix noted for it would be
+/// offered for every unrelated failure that reads the same, so none is kept or shown.  It takes at least two words
+/// that are not just failure words.
+fn generic(sig: &str) -> bool {
+    const BARE: [&str; 24] = [
+        "error",
+        "errors",
+        "failed",
+        "failure",
+        "fail",
+        "exit",
+        "code",
+        "status",
+        "build",
+        "test",
+        "tests",
+        "command",
+        "process",
+        "returned",
+        "non",
+        "zero",
+        "did",
+        "not",
+        "successfully",
+        "with",
+        "the",
+        "was",
+        "has",
+        "had",
+    ];
+    sig.split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.len() > 2 && !BARE.contains(w))
+        .count()
+        < 2
+}
+
 fn glob(pattern: &str) -> Option<regex::Regex> {
     let body = regex::escape(pattern)
         .replace(r"\*", ".*")
@@ -389,7 +425,12 @@ impl Mcp {
                              "lines": digest(&texts(&found["lines"]))});
         // Looking at a failure changes nothing on disk.
         let known = self.fixes();
-        if let Some(fix) = known.get(&signature(why)).and_then(|e| e["fix"].as_str()) {
+        let sig = signature(why);
+        if let Some(fix) = known
+            .get(&sig)
+            .filter(|_| !generic(&sig))
+            .and_then(|e| e["fix"].as_str())
+        {
             out["known_fix"] = json!(fix);
         }
         out
@@ -596,7 +637,7 @@ impl Mcp {
                     .unwrap_or_default();
                 let why = latest.as_str().unwrap_or("");
                 let mut known = self.fixes();
-                let saved = !note.is_empty() && !why.is_empty() && {
+                let saved = !note.is_empty() && !why.is_empty() && !generic(&signature(why)) && {
                     let entry = known
                         .entry(signature(why))
                         .or_insert_with(|| json!({"reason": cut(why, 300), "times": 1}));
@@ -920,6 +961,32 @@ mod tests {
             "ghp_",
         ] {
             assert!(!out.contains(gone), "{gone} left in {out}");
+        }
+    }
+
+    #[test]
+    fn bare_failure_text_never_gets_a_remembered_fix() {
+        for bare in [
+            "Error",
+            "error: build failed",
+            "Process exited with exit code 1",
+            "The command failed with exit code 2",
+            "FAILED",
+        ] {
+            assert!(
+                generic(&signature(bare)),
+                "{bare} is too bare to key a fix on"
+            );
+        }
+        for specific in [
+            "borrow of moved value: `config` (src/run.rs:214:18)",
+            "Cannot find module 'left-pad'",
+            "error[E0432]: unresolved import `serde_yaml`",
+        ] {
+            assert!(
+                !generic(&signature(specific)),
+                "{specific} says what went wrong"
+            );
         }
     }
 
