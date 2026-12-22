@@ -78,7 +78,7 @@ Spine reads what a command printed and how it ended. It can say "Not proven" whe
 - [Claude](docs/claude.md): status line, panel, tools, letting Claude run Spine, privacy.
 - [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Accessibility](ACCESSIBILITY.md)
 
-By [nazmur](https://nazmur.pages.dev/). Also: [Realm](https://realm-app.pages.dev/).
+By [nazmur](https://nazmur.pages.dev/). Also: [Realm](https://nazmur.pages.dev/realm/).
 
 ## Licence
 
