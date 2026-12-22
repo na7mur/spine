@@ -537,6 +537,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_written_over_with_the_same_size_is_a_new_run() {
+        let mut s = Scratch::new("same-size");
+        s.out("run A\n1 passed in 0.10s\n");
+        s.read();
+        s.run.state = s.run.verdict_from_log();
+        assert_eq!(s.run.state, State::Passed);
+        s.put("build.log", "run B\n1 failed in 0.10s\n", false);
+        s.read();
+        assert_eq!(s.run.verdict_from_log(), State::Stopped);
+    }
+
+    #[test]
+    fn a_receipt_that_is_cut_is_not_ready() {
+        let s = Scratch::new("receipt");
+        s.put("build.done", "{}", false);
+        assert!(!s.run.receipt_ready());
+        s.put("build.done", r#"{"exit":0,"out":10,"err":0}"#, false);
+        assert!(s.run.receipt_ready());
+    }
+
+    #[test]
     fn a_line_of_data_is_not_a_set_of_failed_tests() {
         let run = fed(&["printing 16-bit mask", "FFFF", "1 passed in 0.10s"]);
         assert_eq!(run.verdict_from_log(), State::Passed);
@@ -682,6 +703,8 @@ pub struct Tail {
     pub lost: bool,
     /// Still inside the end of a line that was dropped.
     skipping: bool,
+    /// A fingerprint of the last bytes read: a same-size file with other bytes was written over.
+    mark: u64,
 }
 
 /// A progress bar redraws its line with a bare carriage return: each redraw is a line of its own.
@@ -714,7 +737,24 @@ impl Tail {
             restarted: false,
             lost: false,
             skipping: false,
+            mark: 0,
         }
+    }
+
+    /// The last few bytes before the read position, as one number.
+    fn fingerprint(&self) -> u64 {
+        let want = self.offset.min(256);
+        let mut bytes = vec![0u8; want as usize];
+        let read = std::fs::File::open(&self.path).and_then(|mut f| {
+            f.seek(SeekFrom::Start(self.offset - want))?;
+            f.read_exact(&mut bytes)
+        });
+        if read.is_err() {
+            return 0;
+        }
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        })
     }
 
     /// Bytes that are in the file and not read yet.
@@ -725,13 +765,17 @@ impl Tail {
     /// What is in the file now belongs to someone else: only what is written from here on counts.
     fn skip_to_end(&mut self) {
         self.offset = std::fs::metadata(&self.path).map_or(0, |m| m.len());
+        self.mark = self.fingerprint();
     }
 
     fn read(&mut self) -> Vec<String> {
         let Ok(size) = std::fs::metadata(&self.path).map(|m| m.len()) else {
             return vec![];
         };
-        if size < self.offset {
+        // Shorter, or the same length with other bytes: the file was written over, and this is a new run.
+        if size < self.offset
+            || (size == self.offset && self.offset > 0 && self.fingerprint() != self.mark)
+        {
             self.offset = 0;
             self.partial.clear();
             self.wide = None;
@@ -748,6 +792,7 @@ impl Tail {
             f.take(4_000_000).read_to_end(&mut data)
         });
         self.offset += got.unwrap_or(0) as u64;
+        self.mark = self.fingerprint();
         if self.offset == data.len() as u64 && data.len() >= 2 {
             self.wide = match data[..2] {
                 [0xFF, 0xFE] => Some(false),
@@ -1143,6 +1188,17 @@ impl Run {
             }
         }
         any || partial_changed
+    }
+
+    /// A receipt is in place and complete: the next look settles the run.  One that is cut or empty is not.
+    pub fn receipt_ready(&self) -> bool {
+        let done: Value = std::fs::read(self.path.with_extension("done"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        done["exit"].as_i64().is_some()
+            && done["out"].as_u64().is_some()
+            && done["err"].as_u64().is_some()
     }
 
     /// Ends a wrapped run once its receipt is there and both streams have been read to the sizes it names.

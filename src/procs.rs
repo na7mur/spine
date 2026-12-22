@@ -129,7 +129,7 @@ impl Watcher {
             let fresh = self
                 .info
                 .get(&pid)
-                .is_none_or(|e| (e.created - u.created).abs() > 1.0);
+                .is_none_or(|e| (e.created - u.created).abs() > 0.001);
             if fresh {
                 let cmd = handle.command_line();
                 self.info.insert(
@@ -161,9 +161,10 @@ impl Watcher {
 
         // What marks a process as the top of a build or test run.
         let root = re!(
-            r#"(?i)build\w*\.ps1|-m pytest|-m PyInstaller|check\.py"? run |\bcargo(?:\.exe)?"? (?:build|test|clippy)|\b(?:npm|pnpm|yarn)(?:-cli\.js)?"? (?:test|run build|run test)|\bdotnet(?:\.exe)?"? (?:build|test|publish)"#
+            r#"(?i)build\w*\.ps1|-m pytest|-m PyInstaller|check\.py"? run |\bcargo(?:\.exe)?"? (?:build|test|clippy)|\bgo(?:\.exe)?"? (?:build|test)\b|\b(?:npm|pnpm|yarn)(?:-cli\.js)?"? (?:test|run build|run test)|\bdotnet(?:\.exe)?"? (?:build|test|publish)"#
         );
-        let root_names = re!(r"(?i)^(powershell|pwsh|python|pythonw|cargo|py|node|dotnet)\.exe$");
+        let root_names =
+            re!(r"(?i)^(powershell|pwsh|python|pythonw|cargo|py|node|dotnet|go)\.exe$");
         let me = std::process::id();
         let mut mine: HashSet<u32> = self
             .info

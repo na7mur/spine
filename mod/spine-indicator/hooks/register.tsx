@@ -4,6 +4,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { SpineView } from '../types'
+import { fitJob, ownJob, watchedAfter } from './logic'
 
 const PANE = 'spine'
 const view = atom({ plugin: 'spine-indicator', key: 'view' } as const, null, { shape: 'view-3' })
@@ -27,11 +28,30 @@ export const register: Register = on => {
   let todos: [string, string, string][] = []
   const code = (status: string) => (status === 'completed' ? 'c' : status === 'in_progress' ? 'i' : 'p')
 
+  // The newest to-do list not yet accepted by Spine: kept until it is, so one made before Spine was found still arrives.
+  let unsent = ''
+  const send = async ($: any) => {
+    if (!port || !unsent) return
+    const sent = unsent
+    const reply = await $.http
+      .fetch(`http://127.0.0.1:${port}/job?d=${sent}`, { method: 'POST', headers: { 'X-Monitor': '1' } })
+      .catch(() => null)
+    let accepted = false
+    try {
+      accepted = !!reply?.ok && JSON.parse(reply.text)?.ok !== false
+    } catch {
+      accepted = !!reply?.ok
+    }
+    if (accepted && unsent === sent) unsent = ''
+  }
+
   on('tool.call', async ($, e, next) => {
-    if ((e.tool === 'Bash' || e.tool === 'PowerShell') && build.test(e.command)) isWatched = /check\.py["']?\s+(run|affected)\b/.test(e.command)
-    if (String(e.tool).endsWith('__watch_log')) isWatched = true
+    const isBuild = (e.tool === 'Bash' || e.tool === 'PowerShell') && build.test(e.command)
     const ran = await next(e)
     const call = e as unknown as Record<string, any>
+    // Watched only once the host has let the command run: a denied call watched nothing.
+    if (isBuild) isWatched = watchedAfter(e.command, ran.deny !== undefined, isWatched)
+    if (String(e.tool).endsWith('__watch_log') && ran.deny === undefined) isWatched = true
     if (ran.deny !== undefined || call.agent_id) return ran
     if (e.tool === 'TodoWrite') todos = (call.todos ?? []).map((t: any, i: number) => [String(i), t.content, code(t.status)])
     else if (e.tool === 'TaskCreate') {
@@ -44,15 +64,12 @@ export const register: Register = on => {
           ? todos.filter(t => t[0] !== String(call.taskId))
           : todos.map(t => (t[0] === String(call.taskId) ? [t[0], call.subject ?? t[1], call.status ? code(call.status) : t[2]] : t))
     } else return ran
-    if (!port) return ran
-    const body = JSON.stringify({
-      s: await $.session.id(),
-      t: (await $.session.cwd()).split(/[\\/]/).filter(Boolean).at(-1) ?? '',
-      steps: todos.slice(-40).map(([, name, state]) => [name.slice(0, 60), state]),
-    })
-    await $.http
-      .fetch(`http://127.0.0.1:${port}/job?d=${encodeURIComponent(body)}`, { method: 'POST', headers: { 'X-Monitor': '1' } })
-      .catch(() => null)
+    unsent = fitJob(
+      await $.session.id(),
+      (await $.session.cwd()).split(/[\\/]/).filter(Boolean).at(-1) ?? '',
+      todos.map(([, name, state]) => [name, state]),
+    )
+    await send($)
     return ran
   })
   let isOpen = false
@@ -73,16 +90,21 @@ export const register: Register = on => {
       }
     }
     const find = async () => {
+      // Where the running monitor says it is (a port of its own choosing), then the usual ones.
+      const said = Number(String(data ? await $.fs.read(`${data}/port`).catch(() => '') : '').trim())
+      if (said > 0 && said < 65536 && (await get(said, '/health'))?.app === 'spine') return said
       for (let at = 8765; at <= 8775; at++) if ((await get(at, '/health'))?.app === 'spine') return at
       return 0
     }
     const refresh = async () => {
       if (!port || (await get(port, '/health'))?.app !== 'spine') port = await find()
       const status = port ? await get(port, '/status') : null
+      const me = await $.session.id()
       // Tells the window this session is running, so it can be picked there.
       if (status) {
+        await send($)
         const hello = JSON.stringify({
-          s: await $.session.id(),
+          s: me,
           t: (await $.session.cwd()).split(/[\\/]/).filter(Boolean).at(-1) ?? '',
         })
         await $.http
@@ -102,7 +124,7 @@ export const register: Register = on => {
       } catch {
         fixes = []
       }
-      const job = status.jobs?.[0]
+      const job = ownJob(status.jobs, me)
       let tone: SpineView['tone'] = 'inactive'
       let title = 'Idle'
       let detail = 'No run yet'

@@ -47,6 +47,25 @@ fn ours(port: u16) -> bool {
     answer.contains(r#""app":"spine""#)
 }
 
+/// Takes the data folder for this monitor, and keeps it until the process ends.  False when another monitor has it.
+fn own_data_folder(data: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(data.join("monitor.lock"))
+    {
+        Ok(file) => {
+            std::mem::forget(file);
+            true
+        }
+        // 32: another process has it open.  Any other failure must not stop the monitor.
+        Err(e) => e.raw_os_error() != Some(32),
+    }
+}
+
 /// "port" in config.json, else 8765.
 fn configured_port(data: &std::path::Path) -> u16 {
     monitor_core::history::read_text(&data.join("config.json"))
@@ -583,9 +602,11 @@ fn main() {
     }
     win::lower_priority();
     let data = data_folder();
+    // Port 0 would mean "any" to the system and publish a number nothing listens on: not a choice.
     let fixed: Option<u16> = std::env::var("SPINE_PORT")
         .ok()
-        .and_then(|p| p.parse().ok());
+        .and_then(|p| p.parse().ok())
+        .filter(|p| *p > 0);
     let first = fixed.unwrap_or_else(|| configured_port(&data));
     // The "port" file says where the running copy is, for check.py, mcp_server.py and the next start.
     let saved = std::fs::read_to_string(data.join("port"))
@@ -655,6 +676,10 @@ fn main() {
         std::process::exit(1)
     };
     let _ = std::fs::create_dir_all(&data);
+    // One monitor to a data folder, whatever port or session it is in: two would write the same files.
+    if !own_data_folder(&data) {
+        std::process::exit(0);
+    }
     let _ = std::fs::write(data.join("port"), port.to_string());
     let _ = std::fs::remove_file(data.join("stopped"));
     let log = data.join("service.log");
@@ -702,5 +727,18 @@ fn main() {
             }));
             OPEN.fetch_sub(1, Ordering::SeqCst);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_data_folder_has_one_monitor() {
+        let data = std::env::temp_dir().join(format!("spine-own-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&data).is_ok());
+        assert!(own_data_folder(&data));
+        assert!(!own_data_folder(&data), "a second one is turned away");
     }
 }
