@@ -1,9 +1,13 @@
 # Changelog
 
-Every version has its own release on the Releases page. Newest first.
+Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
 ## 0.8.1
-Everything in 0.8.0 (which was not released on its own), plus fixes from three outside reviews of 0.7.0.
+**In short:** Claude can now run Spine for you (0.8.0, see below), and Spine is much harder to fool into showing Passed when it should not. Fixes from three outside reviews of 0.7.0.
+
+Everything in 0.8.0 is included, because 0.8.0 was not released on its own.
+
+What changed:
 - **A pass can be taken back.** If a log said Passed and a failure line shows up later (or was never read), the run is no longer Passed. Spine does not judge a run while part of its log is unread, was rewritten, or was cut off.
 - **Counted per command.** With several test commands in one run, each is counted on its own: a second pytest or unittest step that printed nothing no longer hides behind the first one's result; cargo test blocks are counted against what they said would run.
 - **One failure list** is shared by the Python wrapper and the service, and a test keeps the two identical. More forms are caught: `npm ERR!`/`npm error`, `Tests: N failed`, `FAIL  name`, `FAILED name`, `test result: FAILED`, PowerShell errors, `Done: FAILED`.
