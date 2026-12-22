@@ -26,10 +26,66 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui.html"));
 static OPEN: AtomicUsize = AtomicUsize::new(0);
+/// Connections that stay open on purpose (the live stream and waits), counted apart from the rest.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+/// Connections the program serves in all; the last few are kept for /health and /quit only.
+const MAX_OPEN: usize = 48;
+const NORMAL_OPEN: usize = 32;
+/// Streams and waits at once: more than any person or tool needs, and never enough to fill the places for the rest.
+const MAX_HELD: usize = 16;
+/// The whole request has to arrive within this, however slowly it is sent.
+const READ_SECONDS: u64 = 5;
+const PRIORITY_READ_MS: u64 = 300;
+
+/// Reads with one deadline for the whole request: a client that sends a byte every few seconds, which would keep an
+/// ordinary read timeout restarting for ever, is cut off when the time is up.
+struct Deadline<R> {
+    inner: R,
+    until: Instant,
+}
+
+impl Deadline<std::io::Take<TcpStream>> {
+    fn new(inner: std::io::Take<TcpStream>, within: Duration) -> Self {
+        Deadline {
+            inner,
+            until: Instant::now() + within,
+        }
+    }
+}
+
+impl Read for Deadline<std::io::Take<TcpStream>> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.inner.get_ref().set_read_timeout(Some(left))?;
+        self.inner.read(buf)
+    }
+}
+
+/// A place among the few long-lived connections; None when they are all taken.
+struct Held;
+
+impl Held {
+    fn take() -> Option<Held> {
+        if HELD.fetch_add(1, Ordering::SeqCst) >= MAX_HELD {
+            HELD.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Held)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// What answers on a port, if it is another copy of this program.
 fn ours(port: u16) -> bool {
@@ -124,6 +180,9 @@ fn reply(stream: &mut TcpStream, code: &str, kind: &str, body: &[u8]) -> std::io
 }
 
 fn events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
+    let Some(_place) = Held::take() else {
+        return reply(stream, "503 Service Unavailable", "text/plain", b"busy");
+    };
     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
     let mut seen = u64::MAX;
     loop {
@@ -161,12 +220,17 @@ fn serve(
     started: f64,
     token: &str,
     data: &std::path::Path,
+    priority: bool,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(20)))?;
     let copy = stream.try_clone()?;
     not_inherited(&copy);
-    let mut reader = BufReader::new(copy.take(16_384));
+    let within = if priority {
+        Duration::from_millis(PRIORITY_READ_MS)
+    } else {
+        Duration::from_secs(READ_SECONDS)
+    };
+    let mut reader = BufReader::new(Deadline::new(copy.take(16_384), within));
     let mut request = String::new();
     reader.read_line(&mut request)?;
     let (mut host, mut marked, mut given) = (String::new(), false, String::new());
@@ -198,7 +262,7 @@ fn serve(
             }
         }
     }
-    if reader.get_ref().limit() == 0 {
+    if reader.get_ref().inner.limit() == 0 {
         // The request ran into the size cap: say so, rather than a "no" that looks like a missing token.
         return reply(
             &mut stream,
@@ -220,6 +284,15 @@ fn serve(
         return reply(&mut stream, "403 Forbidden", "text/plain", b"no");
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    // The last places are for asking whether Spine is up, and for stopping it, when everything else is crowded.
+    if priority && !matches!(path, "/health" | "/quit") {
+        return reply(
+            &mut stream,
+            "503 Service Unavailable",
+            "text/plain",
+            b"busy",
+        );
+    }
     if needs_token(method, path) && (token.is_empty() || !control::same(&given, token)) {
         return reply(&mut stream, "403 Forbidden", "text/plain", b"no");
     }
@@ -269,7 +342,17 @@ fn serve(
             shared.lock().run_brief(&hex)
         }
         ("GET", "/tasks") => shared.lock().control_tasks(),
-        ("GET", "/wait") => wait_for_run(shared, &params(query)),
+        ("GET", "/wait") => {
+            let Some(_place) = Held::take() else {
+                return reply(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    b"busy",
+                );
+            };
+            wait_for_run(shared, &params(query))
+        }
         ("POST", "/run/start") => control::start_run(shared, port, &params(query)),
         ("POST", "/run/stop") => {
             let hex = params(query).remove("run").unwrap_or_default();
@@ -721,16 +804,18 @@ fn main() {
     let token = Arc::new(control::write_token(&data_folder_shared));
     for stream in listener.incoming().flatten() {
         not_inherited(&stream);
-        if OPEN.load(Ordering::SeqCst) >= 32 {
+        let open = OPEN.fetch_add(1, Ordering::SeqCst);
+        if open >= MAX_OPEN {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
-        OPEN.fetch_add(1, Ordering::SeqCst);
+        let priority = open >= NORMAL_OPEN;
         let shared = Arc::clone(&shared);
         let token = Arc::clone(&token);
         let data = Arc::clone(&data_folder_shared);
         std::thread::spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serve(stream, &shared, port, started, &token, &data)
+                serve(stream, &shared, port, started, &token, &data, priority)
             }));
             OPEN.fetch_sub(1, Ordering::SeqCst);
         });
@@ -740,6 +825,45 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_sends_a_byte_now_and_then_is_cut_off_at_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(address).unwrap();
+            for _ in 0..40 {
+                if s.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (conn, _) = listener.accept().unwrap();
+        let began = Instant::now();
+        let mut reader =
+            BufReader::new(Deadline::new(conn.take(16_384), Duration::from_millis(500)));
+        let mut line = String::new();
+        assert!(
+            reader.read_line(&mut line).is_err(),
+            "no newline ever comes"
+        );
+        assert!(
+            began.elapsed() < Duration::from_millis(1500),
+            "took {:?}",
+            began.elapsed()
+        );
+        drop(reader);
+        let _ = client.join();
+    }
+
+    #[test]
+    fn only_a_few_long_connections_are_allowed() {
+        let places: Vec<_> = (0..MAX_HELD).map(|_| Held::take().expect("room")).collect();
+        assert!(Held::take().is_none(), "the next one is turned away");
+        drop(places);
+        assert!(Held::take().is_some(), "places come back");
+    }
 
     #[test]
     fn a_data_folder_has_one_monitor() {
