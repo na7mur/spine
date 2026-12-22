@@ -36,6 +36,19 @@ pub struct RECT {
     pub bottom: i32,
 }
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct POINT {
+    x: i32,
+    y: i32,
+}
+#[repr(C)]
+struct MONITORINFO {
+    size: u32,
+    monitor: RECT,
+    work: RECT,
+    flags: u32,
+}
+#[repr(C)]
 struct PAINTSTRUCT {
     dc: HANDLE,
     erase: i32,
@@ -132,6 +145,8 @@ extern "system" {
     ) -> i32;
     fn AdjustWindowRectEx(r: *mut RECT, style: u32, menu: i32, ex: u32) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, flags: u32) -> i32;
+    fn MonitorFromPoint(point: POINT, flags: u32) -> HANDLE;
+    fn GetMonitorInfoW(monitor: HANDLE, info: *mut MONITORINFO) -> i32;
     pub fn GetAsyncKeyState(key: i32) -> i16;
 }
 #[link(name = "gdi32")]
@@ -750,33 +765,89 @@ pub struct Shape<'a> {
     pub beside: i32,
     /// A task's window: shown without taking the keyboard, in this place along the right edge.
     pub tile: Option<i32>,
-    /// Where the person last left one of these windows (top-left corner): a task's window opens there, stacked below
-    /// the others, instead of in its place along the right edge.
+    /// Where the person last left one of these windows (top-left corner), on whichever screen: a task's window opens
+    /// there, stacked below the others, instead of in its place along the right edge; the main window opens there too.
     pub at: Option<(i32, i32)>,
 }
 
+/// The part of a screen windows may use: left, top, right, bottom (the taskbar is not in it).
+pub type Area = (i32, i32, i32, i32);
+
+/// The usable part of the screen that holds `near` (or the closest one to it), else of the main screen.  The virtual
+/// desktop may start left of or above the main screen, so the numbers can be negative.
+pub fn work_area_near(near: Option<(i32, i32)>) -> Area {
+    let (point, flags) = match near {
+        Some((x, y)) => (POINT { x, y }, 2), // MONITOR_DEFAULTTONEAREST
+        None => (POINT { x: 0, y: 0 }, 1),   // MONITOR_DEFAULTTOPRIMARY
+    };
+    let mut info = MONITORINFO {
+        size: std::mem::size_of::<MONITORINFO>() as u32,
+        monitor: RECT::default(),
+        work: RECT::default(),
+        flags: 0,
+    };
+    // SAFETY: a plain point and a live, correctly sized structure.
+    let known = unsafe {
+        let monitor = MonitorFromPoint(point, flags);
+        !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0
+    };
+    if known && info.work.right > info.work.left && info.work.bottom > info.work.top {
+        return (
+            info.work.left,
+            info.work.top,
+            info.work.right,
+            info.work.bottom,
+        );
+    }
+    // SAFETY: plain calls with numbers only.
+    unsafe { (0, 0, GetSystemMetrics(0), GetSystemMetrics(1)) }
+}
+
+/// A corner that keeps a window of this size wholly inside the area.
+pub fn inside(area: Area, size: (i32, i32), (x, y): (i32, i32)) -> (i32, i32) {
+    (
+        x.clamp(area.0, (area.2 - size.0).max(area.0)),
+        y.clamp(area.1, (area.3 - size.1).max(area.1)),
+    )
+}
+
 /// Where a task window's top-left corner goes: below the spot the person last left one (the next to its left once the
-/// column is full), else in its place along the right edge.  Always on the screen.
+/// column is full, then a little offset once the row is full too, so none ever hides another), else in its place along
+/// the right edge.  Always inside the area of the screen it is on, wherever that screen is.
 pub fn tile_position(
     place: i32,
     saved: Option<(i32, i32)>,
     size: (i32, i32),
-    screen: (i32, i32),
+    area: Area,
 ) -> (i32, i32) {
-    let ((width, height), (screen_w, screen_h)) = (size, screen);
+    let (width, height) = size;
+    let (across_px, down_px) = (area.2 - area.0, area.3 - area.1);
     match saved {
         Some((sx, sy)) => {
-            let rows = ((screen_h - 40) / (height + 8)).max(1);
-            (
-                (sx - (place / rows) * (width + 8)).clamp(0, (screen_w - width).max(0)),
-                (sy + (place % rows) * (height + 8)).clamp(0, (screen_h - height).max(0)),
+            let rows = ((down_px - 40) / (height + 8)).max(1);
+            let columns = (across_px / (width + 8)).max(1);
+            let column = place / rows;
+            let layer = column / columns;
+            inside(
+                area,
+                size,
+                (
+                    sx - (column % columns) * (width + 8) - layer * 24,
+                    sy + (place % rows) * (height + 8) + layer * 24,
+                ),
             )
         }
         None => {
-            let across = (screen_w / (width + 8)).max(1);
-            (
-                (screen_w - (place % across + 1) * (width + 8)).max(0),
-                40 + (place / across) * 60,
+            let across = (across_px / (width + 8)).max(1);
+            let slot = place % across;
+            let layer = place / across;
+            inside(
+                area,
+                size,
+                (
+                    area.2 - (slot + 1) * (width + 8),
+                    area.1 + 40 + (layer % 8) * 60,
+                ),
             )
         }
     }
@@ -825,18 +896,17 @@ pub fn run(shape: &Shape, k: f32, handle: Proc) {
             AdjustWindowRectEx(&mut r, style, 0, 0x0004_0000);
         }
         let (width, height) = (r.right - r.left, r.bottom - r.top);
-        let (x, y) = (
-            (GetSystemMetrics(0) - width) / 2,
-            ((GetSystemMetrics(1) - height) / 2).max(0),
+        // On the screen the person last left it on, else the main one; never outside the usable part of that screen.
+        let area = work_area_near(shape.at);
+        let main = work_area_near(None);
+        let centred = (
+            (main.0 + main.2 - width) / 2 + shape.beside * (width + 8),
+            (main.1 + main.3 - height) / 2,
         );
-        // Beside the first window, but never off the screen.
-        let x = (x + shape.beside * (width + 8))
-            .min(GetSystemMetrics(0) - width)
-            .max(0);
-        let (screen_w, screen_h) = (GetSystemMetrics(0), GetSystemMetrics(1));
-        let (x, y) = match shape.tile {
-            Some(place) => tile_position(place, shape.at, (width, height), (screen_w, screen_h)),
-            None => (x, y),
+        let (x, y) = match (shape.tile, shape.at) {
+            (Some(place), saved) => tile_position(place, saved, (width, height), area),
+            (None, Some(saved)) if shape.beside == 0 => inside(area, (width, height), saved),
+            (None, _) => inside(main, (width, height), centred),
         };
         let window = CreateWindowExW(
             0x0004_0000,
@@ -1044,11 +1114,11 @@ pub fn stay_on_top(window: HANDLE, on: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::tile_position;
+    use super::{inside, tile_position};
 
     #[test]
     fn a_task_window_opens_where_the_person_left_the_last_one() {
-        let (size, screen) = ((300, 100), (1920, 1080));
+        let (size, screen) = ((300, 100), (0, 0, 1920, 1080));
         assert_eq!(
             tile_position(0, None, size, screen),
             (1612, 40),
@@ -1068,5 +1138,53 @@ mod tests {
             (1620, 980)
         );
         assert_eq!(tile_position(0, Some((-300, -50)), size, screen), (0, 0));
+    }
+
+    #[test]
+    fn a_second_monitor_keeps_its_windows_even_left_of_or_above_the_main_one() {
+        let size = (300, 100);
+        // A monitor to the left of the main screen: its numbers are negative.
+        let left = (-1920, 0, 0, 1080);
+        assert_eq!(tile_position(0, Some((-800, 200)), size, left), (-800, 200));
+        assert_eq!(tile_position(1, Some((-800, 200)), size, left), (-800, 308));
+        // Past its edges, back onto that monitor and not onto the main one.
+        assert_eq!(inside(left, size, (50, 50)), (-300, 50));
+        assert_eq!(inside(left, size, (-5000, 5000)), (-1920, 980));
+        // A monitor above the main one, and one to its right.
+        assert_eq!(inside((0, -1080, 1920, 0), size, (100, -50)), (100, -100));
+        assert_eq!(inside((1920, 0, 3840, 1080), size, (2000, 10)), (2000, 10));
+        // Nothing saved: along the right edge of the area given, wherever it is.
+        assert_eq!(
+            tile_position(0, None, size, (1920, 0, 3840, 1080)),
+            (3532, 40)
+        );
+    }
+
+    #[test]
+    fn on_a_small_screen_windows_do_not_hide_each_other() {
+        // A screen that holds one window in a column and four in a row: the stack continues to the left, then offsets.
+        let size = (300, 100);
+        let small = (0, 0, 1280, 150);
+        let spots: Vec<_> = (0..8)
+            .map(|place| tile_position(place, Some((900, 20)), size, small))
+            .collect();
+        for (i, a) in spots.iter().enumerate() {
+            assert!(
+                a.0 >= 0 && a.0 + 300 <= 1280 && a.1 >= 0 && a.1 + 100 <= 150,
+                "{a:?} is off the screen"
+            );
+            for b in &spots[i + 1..] {
+                assert!(a != b, "two windows share {a:?}");
+            }
+        }
+        // The main-screen default also gives every place its own spot, even past the bottom of the area.
+        let all: Vec<_> = (0..12)
+            .map(|place| tile_position(place, None, size, (0, 0, 1920, 1080)))
+            .collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert!(a != b, "two windows share {a:?}");
+            }
+        }
     }
 }
