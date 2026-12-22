@@ -89,6 +89,11 @@ fn pick_profile<'a>(profiles: &'a [Profile], path_lowercase: &str) -> Option<&'a
     best
 }
 
+/// A run that stopped with an error: its step is the one that broke, not the one that would have come next.
+fn state_stopped(r: &Run, reported_failed: bool) -> bool {
+    r.state == RunState::Stopped || (r.state == RunState::Ended && reported_failed)
+}
+
 fn apply_profile(run: &mut Run, profile: Option<&Profile>) {
     match profile {
         Some(p) => {
@@ -969,8 +974,12 @@ impl Monitor {
                     r.state.name()
                 },
                 percent: progress(&r.snapshot(&self.history, at)),
-                elapsed: at - r.created,
-                step: r.current_stage(),
+                elapsed: tasks::run_seconds(r.created, r.ended, at),
+                step: if state_stopped(r, self.incidents.failed(&r.id)) {
+                    r.failed_step()
+                } else {
+                    r.current_stage()
+                },
                 last: r.last_output,
             })
             .collect();
