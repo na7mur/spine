@@ -57,6 +57,8 @@ impl Incidents {
     }
 
     fn save(&self, item: &Value, markdown: bool) {
+        // What a build printed may hold a password or a key: the files must not keep it either.
+        let item = &crate::text::hide_secrets_in(item.clone());
         append(&self.data.join("incidents.jsonl"), &format!("{item}\n"));
         if markdown {
             let lines: Vec<&str> = item["lines"]

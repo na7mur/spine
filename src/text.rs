@@ -86,6 +86,33 @@ pub fn clean_names(text: &str) -> String {
     out
 }
 
+/// Keys, tokens and passwords a build printed, as `<secret>`.  Everything Spine shows or saves goes through this:
+/// the local page and its answers can be read by any program on this PC, and by another Windows user's.
+pub fn hide_secrets(text: &str) -> String {
+    let found = re!(
+        r"(?i)gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+"
+    );
+    let out = found.replace_all(text, "<secret>");
+    let out = re!(r"(?i)\bbearer\s+[\w.~+/=-]{12,}").replace_all(&out, "Bearer <secret>");
+    re!(r#"(?i)\b(token|key|password|passwd|pwd|secret)=[^\s"',;]+"#)
+        .replace_all(&out, "$1=<secret>")
+        .into_owned()
+}
+
+/// Every string of a JSON value, keys too, with the secrets hidden.
+pub fn hide_secrets_in(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(hide_secrets(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(hide_secrets_in).collect()),
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, v)| (hide_secrets(&k), hide_secrets_in(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 pub fn clean(value: Value) -> Value {
     match value {
         Value::String(s) => Value::String(clean_names(&s)),
@@ -149,4 +176,34 @@ pub fn parse_local(text: &str) -> Option<f64> {
     let c = re!(r"^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)").captures(text)?;
     let n = |i: usize| c[i].parse::<u16>().ok();
     crate::win::from_local(n(1)?, n(2)?, n(3)?, n(4)?, n(5)?, n(6)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn secrets_a_build_printed_are_hidden_but_the_rest_stays() {
+        let line = "FAILED login password=Hunter2-SECRET token=abc123, key=k9; ghp_abcdefghijklmnopqrstuvwxyz Authorization: Bearer abcdefghijklmnop1234";
+        let out = hide_secrets(line);
+        for gone in ["Hunter2", "abc123", "k9", "ghp_", "abcdefghijklmnop1234"] {
+            assert!(!out.contains(gone), "{gone} left in {out}");
+        }
+        assert!(out.starts_with("FAILED login password=<secret>"), "{out}");
+        assert_eq!(
+            hide_secrets("error[E0308]: mismatched types"),
+            "error[E0308]: mismatched types"
+        );
+    }
+
+    #[test]
+    fn json_stays_valid_and_every_string_is_cleaned() {
+        let value = json!({"why": "password=Hunter2-SECRET", "lines": ["token=abc123", "fine"], "n": 3,
+                           "password=Hunter2": 1});
+        let out = hide_secrets_in(value).to_string();
+        assert!(serde_json::from_str::<Value>(&out).is_ok());
+        assert!(!out.contains("Hunter2") && !out.contains("abc123"), "{out}");
+        assert!(out.contains("fine"));
+    }
 }
