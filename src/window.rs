@@ -330,7 +330,7 @@ fn targets() -> Vec<(f32, f32, f32, f32)> {
 
 const PICKER: (f32, f32, f32, f32) = (24.0, 108.0, 176.0, 24.0);
 const PIN: (f32, f32, f32, f32) = (214.0, 108.0, 48.0, 24.0);
-const POPOUT: (f32, f32, f32, f32) = (262.0, 108.0, 60.0, 24.0);
+const POPOUT: (f32, f32, f32, f32) = (252.0, 108.0, 60.0, 24.0);
 
 /// The choices in the session list: (session id, label).
 fn choices(s: &State) -> Vec<(String, String)> {
@@ -446,6 +446,8 @@ const HOLD_MS: u128 = 700;
 const TAB_AT: [(f32, f32); 4] = [(24.0, 33.0), (77.0, 40.0), (139.0, 43.0), (204.0, 29.0)];
 /// The top of the page under the pickers.
 const TOP: f32 = 142.0;
+/// How many tasks the main window lists.
+const MAX_ROWS: usize = 5;
 
 /// Where the tab underline is now (start, width): sliding from the old tab to the new one, or resting.
 fn underline(s: &State) -> (f32, f32) {
@@ -476,12 +478,12 @@ fn mark(c: &Canvas, kind: &str, x: f32, cy: f32, colour: u32) {
     match kind {
         "running" => c.play(x + 3.0, cy, 18.0, colour),
         "passed" => {
-            c.line((x + 2.0, cy + 1.0), (x + 8.0, cy + 8.0), 3.0, colour);
-            c.line((x + 8.0, cy + 8.0), (x + 20.0, cy - 8.0), 3.0, colour);
+            c.line((x + 2.0, cy + 1.0), (x + 8.0, cy + 8.0), 4.0, colour);
+            c.line((x + 8.0, cy + 8.0), (x + 20.0, cy - 8.0), 4.0, colour);
         }
         "stopped" => {
-            c.line((x + 2.0, cy - 9.0), (x + 20.0, cy + 9.0), 3.0, colour);
-            c.line((x + 20.0, cy - 9.0), (x + 2.0, cy + 9.0), 3.0, colour);
+            c.line((x + 3.0, cy - 9.0), (x + 19.0, cy + 9.0), 4.0, colour);
+            c.line((x + 19.0, cy - 9.0), (x + 3.0, cy + 9.0), 4.0, colour);
         }
         "unsure" => c.text_mid((x + 11.0, cy + 1.0), "?", 28.0, colour, gdi::Face::Bold),
         "ended" => c.block(x + 3.0, cy - 8.0, 16.0, 16.0, colour),
@@ -493,9 +495,9 @@ fn mark(c: &Canvas, kind: &str, x: f32, cy: f32, colour: u32) {
 fn button(c: &Canvas, r: (f32, f32, f32, f32), label: &str, over: bool) {
     let p = gdi::pal();
     if over {
-        c.block(r.0, r.1, r.2, r.3, p.ink);
+        c.fill(r.0, r.1, r.2, r.3, 3.0, p.ink);
     }
-    c.frame_t(r.0, r.1, r.2, r.3, 2.0, p.ink);
+    c.frame_round(r, 3.0, 2.0, p.ink);
     let ink = if over { p.bg } else { p.ink };
     c.text_mid(
         (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0),
@@ -616,9 +618,7 @@ fn frame(c: &Canvas, s: &State) {
         );
     }
     if s.task.is_none() {
-        let (cx, cy) = (PICKER.0 + PICKER.2 - 13.0, PICKER.1 + 12.0);
-        c.line((cx - 3.5, cy - 1.5), (cx, cy + 2.0), 1.4, p.mute);
-        c.line((cx, cy + 2.0), (cx + 3.5, cy - 1.5), 1.4, p.mute);
+        c.tri_down(PICKER.0 + PICKER.2 - 12.0, PICKER.1 + 12.0, 3.0, p.ink);
     }
     // "On top" is a link that stays bold while it is on.
     let pin_over = hot(s, PIN.0 + 1.0, PIN.1 + 1.0);
@@ -654,12 +654,7 @@ fn frame(c: &Canvas, s: &State) {
     let words = if let Some(found) = &offer {
         format!("{found} Press to update.")
     } else if s.update.is_empty() {
-        concat!(
-            "Spine ",
-            env!("CARGO_PKG_VERSION"),
-            " \u{b7} press to check for updates"
-        )
-        .to_string()
+        concat!("Spine ", env!("CARGO_PKG_VERSION"), " \u{b7} up to date").to_string()
     } else {
         s.update.clone()
     };
@@ -705,7 +700,7 @@ fn overview_row_at(y: f32, rows: usize) -> Option<usize> {
         return None;
     }
     let i = ((y - first) / 54.0) as usize;
-    (i < rows.min(3)).then_some(i)
+    (i < rows.min(MAX_ROWS)).then_some(i)
 }
 
 /// Is the main window showing the list of every task?
@@ -759,18 +754,12 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
     use gdi::Face;
     let p = gdi::pal();
     let w = W as f32;
-    let shown: Vec<&Value> = tasks.iter().take(3).collect();
+    let shown: Vec<&Value> = tasks.iter().take(MAX_ROWS).collect();
     label(
         c,
         TOP + 15.0,
         &format!("{} things going on", tasks.len()),
         p.ink,
-    );
-    c.text_right(
-        (w - 24.0, TOP + 15.0),
-        "Click one to open its window",
-        11.0,
-        p.mute,
     );
     c.rule(24.0, TOP + 28.0, w - 48.0, p.rule);
     for (i, t) in shown.iter().enumerate() {
@@ -785,8 +774,17 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
             .filter(|x| !x.is_empty())
             .unwrap_or("Claude");
         c.text_in((44.0, y - 7.0), &short(title, 22), 13.5, p.ink, Face::Bold);
-        let sub = t["now"].as_str().filter(|x| !x.is_empty()).unwrap_or("");
-        c.text_in((44.0, y + 9.0), &short(sub, 24), 11.5, p.mute, Face::Body);
+        // What it is doing; a finished task says how it ended.
+        let doing = t["now"]
+            .as_str()
+            .filter(|x| !x.is_empty() && *x != "finishing up")
+            .map(plain_step);
+        let sub = match (t["state"].as_str(), doing) {
+            (Some("done"), _) => "all steps".to_string(),
+            (_, Some(x)) => sentence(&x),
+            _ => String::new(),
+        };
+        c.text_in((44.0, y + 9.0), &short(&sub, 24), 11.5, p.mute, Face::Body);
         let (kind, word) = task_verdict(t["state"].as_str().unwrap_or(""));
         let tone = tone_of(kind);
         small_mark(
@@ -837,19 +835,33 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
     }
     y += 10.0;
     label(c, y, "last run", p.ink);
-    let last = match run["state"].as_str() {
-        Some(state) if !state.is_empty() && state != "running" => format!(
-            "{} {}, took {}.",
-            run["project"].as_str().unwrap_or("The last run"),
-            match state {
+    // The newest run that has ended, by name when a task carries it.
+    let finished = s.view["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|h| h["state"].as_str().is_some_and(|x| x != "running"));
+    let last = match finished {
+        Some(h) => {
+            let name = tasks
+                .iter()
+                .find(|t| t["run"] == h["id"])
+                .and_then(|t| t["title"].as_str())
+                .unwrap_or("The last run");
+            let took = h["elapsed"].as_f64().unwrap_or(0.0);
+            let at = h["started"]
+                .as_f64()
+                .map(|t| format!(" at {}", clock(t + took)))
+                .unwrap_or_default();
+            let how = match h["state"].as_str().unwrap_or("") {
                 "passed" => "passed",
                 "stopped" => "failed",
                 "unsure" => "was not proven",
                 _ => "ended",
-            },
-            span(run["elapsed"].as_f64().unwrap_or(0.0))
-        ),
-        _ => "Nothing has finished yet.".to_string(),
+            };
+            format!("{name} {how}{at}, took {}.", span(took))
+        }
+        None => "Nothing has finished yet.".to_string(),
     };
     c.text_in(
         (24.0, y + 20.0),
@@ -909,13 +921,13 @@ fn steps_head(c: &Canvas, y: f32) {
     let w = W as f32;
     label(c, y, "steps", p.ink);
     c.text_in((48.0, y + 21.0), "Step", 11.0, p.mute, gdi::Face::Body);
-    c.text_right_in((w - 76.0, y + 21.0), "Took", 11.0, p.mute, gdi::Face::Body);
+    c.text_right_in((w - 76.0, y + 21.0), "Took", 11.0, p.mute, gdi::Face::Mono);
     c.text_right_in(
         (w - 24.0, y + 21.0),
         "Usually",
         11.0,
         p.mute,
-        gdi::Face::Body,
+        gdi::Face::Mono,
     );
 }
 
@@ -1211,7 +1223,7 @@ fn main_page(c: &Canvas, s: &State) {
                 (36.0, y + 32.0 + i as f32 * 18.0),
                 &short(l.trim_end(), 50),
                 11.5,
-                if i == 0 { p.ink } else { p.mute },
+                p.ink,
                 if i == 0 { Face::MonoBold } else { Face::Mono },
             );
         }
