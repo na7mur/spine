@@ -394,10 +394,11 @@ def save_checkpoint(key: str, entry: dict):
         return                                      # losing resume data must not change the run's outcome
     spare = DATA / f"checkpoints.{os.getpid()}.tmp"
     with FileLock(DATA / "checkpoints.lock"):
-        saved = checkpoints()
-        saved.pop(key, None)
-        saved[key] = entry
         try:
+            # A damaged file is kept aside; one that cannot be read is left alone, never written over.
+            saved = slowness.load_for_update(DATA / "checkpoints.json", {})
+            saved.pop(key, None)
+            saved[key] = entry
             spare.write_text(json.dumps(dict(list(saved.items())[-40:]), indent=1), "utf-8")
             slowness.replace(spare, DATA / "checkpoints.json")
         except OSError:
