@@ -4,7 +4,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { SpineView } from '../types'
-import { fitJob, ownJob, watchedAfter } from './logic'
+import { BUILD_COMMAND, fitJob, ownJob, watchedAfter } from './logic'
 
 const PANE = 'spine'
 const view = atom({ plugin: 'spine-indicator', key: 'view' } as const, null, { shape: 'view-3' })
@@ -14,7 +14,7 @@ const clock = (epoch: number) => {
   return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 const marks: Record<string, string> = { done: '✓', now: '▶', failed: '✗', todo: '○' }
-const build = /\b(cargo (build|test|clippy)|(npm|pnpm|yarn) (test|run)|pytest|dotnet (build|test)|go (build|test)|gradle|msbuild|cmake --build|make\b|build\w*\.(ps1|sh|bat|cmd))/i
+const build = BUILD_COMMAND
 
 export const register: Register = on => {
   let port = 0

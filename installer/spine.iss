@@ -92,10 +92,12 @@ var
 function InstalledSpine(Kill: Boolean): Boolean;
 var
   Code: Integer;
-  Script, Path: String;
+  Script, Path, Exe: String;
 begin
   Path := ExpandConstant('{tmp}\spine-installed.ps1');
-  Script := '$exe = ''' + ExpandConstant('{app}\spine.exe') + '''' + #13#10 +
+  Exe := ExpandConstant('{app}\spine.exe');
+  StringChangeEx(Exe, '''', '''''', True);   // a quote in the path (O'Brien) must not end the PowerShell string
+  Script := '$exe = ''' + Exe + '''' + #13#10 +
     '$p = @(Get-CimInstance Win32_Process -Filter "Name=''spine.exe''" | Where-Object { $_.ExecutablePath -ieq $exe })' + #13#10;
   if Kill then
     Script := Script + '$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10;
