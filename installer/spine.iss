@@ -259,7 +259,18 @@ var
   TimerId: LongWord;
   ReadyStarted, InstallStarted: Boolean;
   StepLabel: TNewStaticText;
-  StepShownAt, WaitBudget: Integer;   // when the current line appeared; how much waiting is left (ms) for the whole install
+  Disp, Tgt: array[0..4] of Integer;  // each bar as drawn and as it really is, 0..1000; the drawn bar chases the real one
+  KeepTick, ShowOn: Boolean;          // the timer stays on for the whole install; the little show is wanted (first install)
+  ShowPhase, ShowT0, ShowStuck: Integer;   // 0 not yet, 1 running, 2 over; when it began; where the bar stuck
+  ShowLine, LastLine: String;
+  UpdateRun, Broken: Boolean;      // Broken: the look failed to build, the plain installer carries on
+  Glow: array[0..4] of TPanel;               // the soft band that sweeps inside a bar before it moves
+  Chk: array[0..19] of Integer;              // where each bar rests on its way to full (hand tuned, per bar)
+  PauseT: array[0..4] of Integer;            // how long each bar waits between moves, in ticks
+  MState, MTicks, MFrom, MTo: Integer;       // the bar mover: 0 waiting, 1 glow sweep, 2 jump
+  ShowSet, ShowBarIdx, ShowTrig, ShowTotal, PhN: Integer;   // which of the five shows, on which bar, when it starts
+  PhMs, PhV0, PhV1: array[0..5] of Integer;                  // its steps: how long, the bar from, the bar to (-1 = where it stuck)
+  PhLine: array[0..5] of String;
 
 const
   HeadDur = 6;            // frames one letter takes to dither in; a letter starts every 1-2 frames after the one before
@@ -279,6 +290,9 @@ function GetSysColor(Index: Integer): Integer; external 'GetSysColor@user32.dll 
 function PeekMessage(var Msg: TMsgBuf; Wnd, Min, Max, Remove: LongWord): LongWord; external 'PeekMessageW@user32.dll stdcall';
 function TranslateMessage(var Msg: TMsgBuf): LongWord; external 'TranslateMessage@user32.dll stdcall';
 function DispatchMessage(var Msg: TMsgBuf): Integer; external 'DispatchMessageW@user32.dll stdcall';
+function GetWindowLong(Wnd: LongWord; Index: Integer): LongWord; external 'GetWindowLongW@user32.dll stdcall';
+function SetWindowLong(Wnd: LongWord; Index: Integer; Value: LongWord): LongWord; external 'SetWindowLongW@user32.dll stdcall';
+function IsWindowEnabled(Wnd: LongWord): LongWord; external 'IsWindowEnabled@user32.dll stdcall';
 function GetTickCount: LongWord; external 'GetTickCount@kernel32.dll stdcall';
 function SetTimer(Wnd, Id, Elapse, Proc: LongWord): LongWord; external 'SetTimer@user32.dll stdcall';
 function KillTimer(Wnd, Id: LongWord): LongWord; external 'KillTimer@user32.dll stdcall';
@@ -466,10 +480,12 @@ procedure PaintBars;
 var
   I, W: Integer;
 begin
+  if Broken then
+    exit;
   W := Tracks[0].Width;
   for I := 0 to 4 do
-    if Fills[I].Width <> W * BarDone[I] div 100 then
-      Fills[I].Width := W * BarDone[I] div 100;
+    if Fills[I].Width <> W * Disp[I] div 1000 then
+      Fills[I].Width := W * Disp[I] div 1000;
 end;
 
 // Lets the window answer (move, redraw, the timer) while the installer waits: a Sleep alone would make it look frozen.
@@ -484,30 +500,296 @@ begin
   end;
 end;
 
-// One plain line for the step that is really being done.  A step that is over in no time still stays readable for a moment,
-// and all such waiting together is capped at one second; a quiet install never waits and draws nothing.
-procedure ShowStep(Text: String);
-var
-  Wait: Integer;
+function Ease(K, N: Integer): Integer;      // smooth in and out, 0..1000
 begin
-  if not Motion then
-    exit;
-  if StepLabel.Caption <> '' then
+  if K <= 0 then Result := 0
+  else if K >= N then Result := 1000
+  else Result := Round(1000.0 * (1.0 * K / N) * (1.0 * K / N) * (3.0 - 2.0 * K / N));     // real numbers: whole numbers would overflow
+end;
+
+function Mix(A, B: TColor; Pct: Integer): TColor;   // Pct percent of B over A
+begin
+  Result := (((A and $FF) * (100 - Pct) + (B and $FF) * Pct) div 100) or
+            (((((A shr 8) and $FF) * (100 - Pct) + ((B shr 8) and $FF) * Pct) div 100) shl 8) or
+            (((((A shr 16) and $FF) * (100 - Pct) + ((B shr 16) and $FF) * Pct) div 100) shl 16);
+end;
+
+procedure HideGlow;
+var
+  I: Integer;
+begin
+  for I := 0 to 4 do
+    if Glow[I].Visible then
+      Glow[I].Visible := False;
+end;
+
+// The glow: five narrow strips, each a lighter shade of the bar's own colour, side by side so the band has soft edges.
+// They are small windows laid over the bar, so moving them repaints only their own area: nothing is erased or blinks.
+procedure PlaceGlow(Bar, Step, Steps: Integer);
+var
+  I, FillW, Sw, X0, X: Integer;
+begin
+  Sw := ScaleX(8);
+  if Step = 1 then
+    for I := 0 to 4 do
+      Glow[I].Color := Mix(BarColors[Bar], $FFFFFF, StrToIntDef(Copy('14,30,46,30,14', I * 3 + 1, 2), 30));
+  FillW := Tracks[Bar].Width * Disp[Bar] div 1000;
+  X0 := -5 * Sw + Ease(Step, Steps) * (FillW + 5 * Sw) div 1000;
+  for I := 0 to 4 do
   begin
-    Wait := 260 - (Integer(GetTickCount) - StepShownAt);
-    if Wait > WaitBudget then
-      Wait := WaitBudget;
-    while Wait > 0 do
+    X := X0 + I * Sw;
+    if (X >= 0) and (X + Sw <= FillW) then
     begin
-      Pump;
-      Sleep(10);
-      Wait := Wait - 10;
-      WaitBudget := WaitBudget - 10;
+      Glow[I].SetBounds(Tracks[Bar].Left + X, Tracks[Bar].Top, Sw, ScaleY(BarThick));
+      if not Glow[I].Visible then
+        Glow[I].Visible := True;
+    end else if Glow[I].Visible then
+      Glow[I].Visible := False;
+  end;
+end;
+
+// Which real step a line stands for: the first bar that is not full yet.
+function LineFor: String;
+var
+  I: Integer;
+begin
+  if (ShowPhase = 1) and (ShowLine <> '') then
+  begin
+    Result := ShowLine;
+    exit;
+  end;
+  for I := 0 to 4 do
+    if Disp[I] < 1000 then
+    begin
+      case I of
+        0: Result := 'Closing the old Spine';
+        1: Result := 'Copying Spine';
+        2: Result := 'Adding the Claude connector and starting Spine';
+        3: Result := 'Making sure only one Spine runs';
+      else
+        Result := 'Finishing up';
+      end;
+      exit;
+    end;
+  Result := 'Done';
+end;
+
+procedure SetTgt(I, V: Integer);
+begin
+  if Broken then
+    exit;
+  if V > 1000 then
+    V := 1000;
+  if V <= Tgt[I] then
+    exit;
+  Tgt[I] := V;
+  if not Motion then     // no animation: the bar simply shows the truth
+  begin
+    Disp[I] := V;
+    BarDone[I] := V div 10;
+    PaintBars;
+    StepLabel.Caption := LineFor;
+  end;
+end;
+
+// The little show, nothing but drawing.  One bar sticks, runs back, and "Spine" appears to fix itself; the line under it
+// says so.  It starts when the copy bar is part way, never makes the real install wait, ends with a wink so nobody
+// thinks something is wrong, and gives way at once if a real dialog (an error, "Exit Setup?") takes the window over.
+procedure Phase(N, Ms, V0, V1: Integer; Line: String);
+begin
+  PhMs[N] := Ms; PhV0[N] := V0; PhV1[N] := V1; PhLine[N] := Line;
+  PhN := N + 1;
+end;
+
+// Five small shows, each on a different bar with its own lines (lowercase, short).  Hand written, so each looks right every
+// time.  Bar values are 0..1000; -1 means "where the bar stuck".  Every show lasts about 3 seconds.
+procedure LoadSet(N: Integer);
+var
+  I: Integer;
+begin
+  PhN := 0;
+  case N of
+    1: begin ShowBarIdx := 2; ShowTrig := 400;
+         Phase(0, 600, -1, -1, 'spine took control?');
+         Phase(1, 450, -1, 0, 'spine is fixing the error itself!');
+         Phase(2, 450, 0, 550, 'forcing fix');
+         Phase(3, 450, 550, 900, 'forcing swap files');
+         Phase(4, 450, 900, 1000, 'spine is smart enough');
+         Phase(5, 350, 1000, 1000, 'just showing off'); end;
+    2: begin ShowBarIdx := 1; ShowTrig := 780;
+         Phase(0, 700, -1, -1, 'hm, that bar is slow');
+         Phase(1, 600, -1, -1, 'spine noticed');
+         Phase(2, 650, -1, 950, 'speeding it up');
+         Phase(3, 900, 950, 1000, 'spine is smarter than you think'); end;
+    3: begin ShowBarIdx := 3; ShowTrig := 380;
+         Phase(0, 500, -1, 1000, 'wait, that wasn''t neat');
+         Phase(1, 500, 1000, 0, 'spine wants a redo');
+         Phase(2, 800, 0, 1000, 'much better');
+         Phase(3, 900, 1000, 1000, 'spine is smart enough'); end;
+    4: begin ShowBarIdx := 4; ShowTrig := 500;
+         Phase(0, 500, -1, 940, 'so close');
+         Phase(1, 700, 940, 950, 'spine isn''t waiting');
+         Phase(2, 700, 950, 1000, 'taking over the last bit');
+         Phase(3, 800, 1000, 1000, 'spine is smarter than you think'); end;
+  else
+       begin ShowBarIdx := 0; ShowTrig := 400;
+         Phase(0, 400, -1, 900, 'too fast?');
+         Phase(1, 600, 900, 550, 'spine is checking its own work');
+         Phase(2, 700, 550, 1000, 'checked twice');
+         Phase(3, 900, 1000, 1000, 'spine is smart enough'); end;
+  end;
+  ShowTotal := 0;
+  for I := 0 to PhN - 1 do
+    ShowTotal := ShowTotal + PhMs[I];
+end;
+
+function ShowBar(Ms: Integer): Integer;       // where the show's bar is drawn Ms after the show began
+var
+  I, T, V0, V1: Integer;
+begin
+  T := 0;
+  Result := 1000;
+  for I := 0 to PhN - 1 do
+  begin
+    if (Ms < T + PhMs[I]) or (I = PhN - 1) then
+    begin
+      ShowLine := PhLine[I];
+      V0 := PhV0[I]; V1 := PhV1[I];
+      if V0 < 0 then V0 := ShowStuck;
+      if V1 < 0 then V1 := ShowStuck;
+      if Ms >= T + PhMs[I] then
+        Result := V1
+      else
+        Result := V0 + (V1 - V0) * Ease(Ms - T, PhMs[I]) div 1000;      // one clean motion, eased
+      exit;
+    end;
+    T := T + PhMs[I];
+  end;
+end;
+
+procedure EndShow;
+begin
+  ShowPhase := 2;
+  ShowLine := '';
+end;
+
+procedure StepBars;
+var
+  I, Ms, V, Speed, Cur: Integer;
+  Changed: Boolean;
+  Line: String;
+begin
+  Speed := 120;                                  // a bar takes about 0.35 s from empty to full
+  Changed := False;
+  if ShowPhase = 1 then
+    if IsWindowEnabled(WizardForm.Handle) = 0 then
+      EndShow;                                    // a real dialog (an error, "Exit Setup?") has the window: the show stops at once
+  if (ShowPhase = 0) and ShowOn and (Disp[ShowBarIdx] >= ShowTrig) and (Disp[ShowBarIdx] < 1000) then
+  begin
+    ShowPhase := 1;
+    ShowT0 := Integer(GetTickCount);
+    ShowStuck := Disp[ShowBarIdx];
+    if (ShowStuck > 940) and (ShowSet = 2) then
+      ShowStuck := 940;
+  end;
+  for I := 0 to 4 do
+  begin
+    V := Disp[I];
+    if (ShowPhase = 1) and (I = ShowBarIdx) then
+    begin
+      Ms := Integer(GetTickCount) - ShowT0;
+      V := ShowBar(Ms);
+      if V > Tgt[I] then
+        V := Tgt[I];                              // the bar never says more than what is really done
+      if Ms >= ShowTotal then
+      begin
+        if Tgt[I] >= 1000 then
+        begin
+          EndShow;
+          V := 1000;
+        end;
+      end;
+    end;
+    if V <> Disp[I] then
+    begin
+      Disp[I] := V;
+      BarDone[I] := V div 10;
+      Changed := True;
     end;
   end;
-  StepLabel.Caption := Text;
-  StepShownAt := Integer(GetTickCount);
-  Pump;
+  // The other bars move in their own way: a rest, a glow sweep inside the filled part when a big move is coming, then a
+  // jump.  Never past what is really done (Tgt), and only the first unfinished bar moves, so they fill in order.
+  Cur := -1;
+  for I := 4 downto 0 do
+    if Disp[I] < 1000 then
+      Cur := I;
+  if (Cur >= 0) and not ((ShowPhase = 1) and (Cur = ShowBarIdx)) and (Tgt[Cur] > Disp[Cur]) then
+  begin
+    case MState of
+      0: if MTicks > 0 then
+           MTicks := MTicks - 1
+         else
+         begin
+           MTo := 1000;
+           for I := 3 downto 0 do
+             if Chk[Cur * 4 + I] > Disp[Cur] then
+               MTo := Chk[Cur * 4 + I];
+           if MTo > Tgt[Cur] then
+             MTo := Tgt[Cur];
+           if MTo > Disp[Cur] then
+           begin
+             MFrom := Disp[Cur];
+             MTicks := 0;
+             if (MTo - MFrom >= 250) and (MFrom >= 200) then
+               MState := 1
+             else
+               MState := 2;
+           end;
+         end;
+      1: begin
+           MTicks := MTicks + 1;
+           PlaceGlow(Cur, MTicks, 7);
+           if MTicks >= 7 then
+           begin
+             HideGlow;
+             MState := 2;
+             MTicks := 0;
+           end;
+         end;
+      2: begin
+           MTicks := MTicks + 1;
+           Disp[Cur] := MFrom + (MTo - MFrom) * Ease(MTicks, 3) div 1000;
+           BarDone[Cur] := Disp[Cur] div 10;
+           Changed := True;
+           if MTicks >= 3 then
+           begin
+             Disp[Cur] := MTo;
+             MState := 0;
+             if MTo >= 1000 then
+               MTicks := 1
+             else
+               MTicks := PauseT[Cur];
+           end;
+         end;
+    end;
+  end else if MState = 1 then
+  begin
+    HideGlow;
+    MState := 0;
+  end;
+  if (ShowPhase = 1) and (MState = 1) then
+  begin
+    HideGlow;
+    MState := 0;
+  end;
+  if Changed then
+    PaintBars;
+  Line := LineFor;
+  if Line <> LastLine then
+  begin
+    LastLine := Line;
+    StepLabel.Caption := Line;
+  end;
 end;
 
 procedure StopTick;
@@ -538,6 +820,11 @@ var
 begin
   Busy := False;
   try
+    if KeepTick then
+    begin
+      StepBars;
+      Busy := True;
+    end;
     for I := 0 to 1 do
       if HeadFrame[I] >= 0 then
       begin
@@ -560,6 +847,9 @@ begin
   except
     // Drawing is decoration: whatever goes wrong, the install carries on and the finished picture is drawn.
     Busy := False;
+#ifdef Preview
+    SaveStringToFile(ExpandConstant('{localappdata}\Temp\spine-preview-error.txt'), GetExceptionMessage + #13#10, True);
+#endif
     HeadFrame[0] := -1; HeadFrame[1] := -1; MarkFrame := -1;
     try
       PaintHead(0, -1); PaintHead(1, -1); PaintMark(FramesMark);
@@ -610,7 +900,7 @@ begin
   Result.Bitmap.Canvas.FillRect(Rect(0, 0, Width, Height));
 end;
 
-procedure InitializeWizard;
+procedure BuildLook;
 var
   I, W, H: Integer;
   Pg: TNewNotebookPage;
@@ -627,6 +917,9 @@ begin
     WizardForm.InstallingPage.Color := PBg;
     // Text and background of the two status lines are set outright, so they are right whatever the window theme does.
   end;
+  // The window paints itself and everything on it off screen and shows it in one piece (WS_EX_COMPOSITED), so a picture
+  // that is redrawn never shows its bare background, even when several things change in the same moment.
+  SetWindowLong(WizardForm.Handle, -20, GetWindowLong(WizardForm.Handle, -20) or $02000000);
   // No header strip: the page speaks for itself.
   WizardForm.MainPanel.Visible := False;
   WizardForm.Bevel1.Visible := False;
@@ -687,7 +980,26 @@ begin
   StepLabel.Font.Color := PInk;
   StepLabel.SetBounds(ScaleX(26), ScaleY(90), W - ScaleX(60), ScaleY(22));
   StepLabel.Caption := '';
-  WaitBudget := 1000;
+#ifdef Preview
+  UpdateRun := FileExists(ExpandConstant('{localappdata}\Temp\SpineInstallerPreview\spine.exe'));
+#else
+  UpdateRun := FileExists(ExpandConstant('{localappdata}\Programs\Spine\spine.exe'));
+#endif
+  LastLine := '-';
+  ShowSet := (Integer(GetTickCount) div 1000) mod 5 + 1;        // the clock picks one of the five
+#ifdef Preview
+  for I := 1 to 5 do
+    if WizardParams('SHOW=' + IntToStr(I)) then
+      ShowSet := I;
+#endif
+  LoadSet(ShowSet);
+  // Where each bar rests on its way up, and how long it waits (in 42 ms ticks): by hand, so it looks right every time.
+  Chk[0] := 400; Chk[1] := 1000; Chk[2] := 1000; Chk[3] := 1000;
+  Chk[4] := 300; Chk[5] := 520; Chk[6] := 780; Chk[7] := 1000;
+  Chk[8] := 450; Chk[9] := 1000; Chk[10] := 1000; Chk[11] := 1000;
+  Chk[12] := 380; Chk[13] := 1000; Chk[14] := 1000; Chk[15] := 1000;
+  Chk[16] := 500; Chk[17] := 1000; Chk[18] := 1000; Chk[19] := 1000;
+  PauseT[0] := 3; PauseT[1] := 6; PauseT[2] := 3; PauseT[3] := 4; PauseT[4] := 3;
   WizardForm.ProgressGauge.Visible := False;
   for I := 0 to 4 do
   begin
@@ -695,10 +1007,16 @@ begin
     Fills[I] := NewBarPanel(Pg, ScaleX(26), ScaleY(140) + I * ScaleY(BarThick + BarGap), 0, BarColors[I]);
     Fills[I].BringToFront;
   end;
+  for I := 0 to 4 do
+  begin
+    Glow[I] := NewBarPanel(Pg, ScaleX(26), ScaleY(140), ScaleX(8), BarColors[0]);
+    Glow[I].Visible := False;
+    Glow[I].BringToFront;
+  end;
   PaintHead(1, -1);
 end;
 
-procedure CurPageChanged(CurPageID: Integer);
+procedure PageLook(CurPageID: Integer);
 begin
   if (CurPageID = wpReady) and not ReadyStarted then
   begin
@@ -717,15 +1035,52 @@ begin
   begin
     InstallStarted := True;
     StartHead(1, 'installing', False);
-    BarDone[0] := 100;      // the old Spine was closed before this page (PrepareToInstall)
-    PaintBars;
-    ShowStep('Closing the old Spine');
+    // The old Spine was closed before this page (PrepareToInstall).
+    KeepTick := Motion;
+    ShowOn := Motion and not UpdateRun;
+    SetTgt(0, 1000);
+    if Motion and (TimerId = 0) then
+      TimerId := SetTimer(0, 0, 42, CreateCallback(@Tick));
+  end;
+end;
+
+// Everything above is decoration.  If building it fails for any reason the window is put back as Inno made it and the
+// install goes on without it.
+procedure InitializeWizard;
+begin
+  try
+    BuildLook;
+  except
+    Broken := True;
+    Motion := False;
+    try
+      WizardForm.MainPanel.Visible := True;
+      WizardForm.Bevel1.Visible := True;
+      WizardForm.ReadyLabel.Visible := True;
+      WizardForm.StatusLabel.Visible := True;
+      WizardForm.FileNameLabel.Visible := True;
+      WizardForm.ProgressGauge.Visible := True;
+    except
+    end;
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if Broken then
+    exit;
+  try
+    PageLook(CurPageID);
+  except
   end;
 end;
 
 procedure DeinitializeSetup;
 begin
-  StopTick;
+  try
+    StopTick;
+  except
+  end;
 end;
 
 // The five bars are the five real steps: closing the old Spine, copying, the Claude connector and starting Spine,
@@ -734,12 +1089,10 @@ procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
 begin
   if MaxProgress <= 0 then
     exit;
-  BarDone[1] := Round(100.0 * CurProgress / MaxProgress);
-  if BarDone[1] > 100 then
-    BarDone[1] := 100;
-  PaintBars;
-  if CurProgress >= MaxProgress then
-    ShowStep('Adding the Claude connector and starting Spine');   // the [Run] entries are next
+  try
+    SetTgt(1, Round(1000.0 * CurProgress / MaxProgress));
+  except
+  end;
 end;
 
 // Put it back the way it was: running in the background.
@@ -761,10 +1114,20 @@ end;
 procedure FinishLook;
 var
   I: Integer;
+  Full: Boolean;
 begin
-  BarDone[3] := 100; BarDone[4] := 100;
-  PaintBars;
-  ShowStep('Done');
+  // The last bars fill one after another, the show (if it is still going) ends, and only then does "installed" land.
+  for I := 0 to 4 do
+    SetTgt(I, 1000);
+  for I := 1 to 700 do               // never more than 7 s, whatever happens
+  begin
+    Pump;
+    Sleep(10);
+    Full := (Disp[0] >= 1000) and (Disp[1] >= 1000) and (Disp[2] >= 1000) and (Disp[3] >= 1000) and (Disp[4] >= 1000);
+    if Full and (ShowPhase <> 1) then
+      break;
+  end;
+  KeepTick := False;
   StartHead(1, 'installed', True);
   for I := 1 to 100 do               // up to 1 s for the letters to land
   begin
@@ -784,14 +1147,14 @@ procedure CurStepChanged(Step: TSetupStep);
 var
   Code: Integer;
 begin
-  if Step = ssInstall then
-    ShowStep('Copying Spine');
   if Step <> ssPostInstall then
     exit;
   // The [Run] entries (connector, opening Spine) have finished.
-  BarDone[1] := 100; BarDone[2] := 100;
-  PaintBars;
-  ShowStep('Making sure only one Spine runs');
+  try
+    SetTgt(1, 1000);
+    SetTgt(2, 1000);
+  except
+  end;
 #ifndef Preview
   // Something may have started the old program again while the files were copied; the new one would
   // then give way to it.  The new program stops whatever answers before it starts.
@@ -806,8 +1169,11 @@ begin
       Exec(ExpandConstant('{app}\spine.exe'), '', '', SW_SHOW, ewNoWait, Code);
   end;
 #endif
-  if Motion then
+  if Motion and not Broken then
+  try
     FinishLook;
+  except
+  end;
 end;
 
 function InitializeUninstall: Boolean;
