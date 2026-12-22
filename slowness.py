@@ -87,12 +87,12 @@ def load_for_update(path: Path, empty):
     """For a file that is about to be saved over.  Missing is fine (nothing learned yet).  Damaged is moved aside, not
     destroyed.  Unreadable (another program has it open) raises OSError, so the caller leaves the file alone."""
     try:
-        text = path.read_text("utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         return empty
     try:
-        found = json.loads(text)
-    except ValueError:
+        found = json.loads(raw.decode("utf-8-sig"))
+    except ValueError:                              # not JSON, or not even UTF-8 (a UnicodeDecodeError is one)
         found = None
     if isinstance(found, type(empty)):
         return found

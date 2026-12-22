@@ -90,12 +90,16 @@ pub fn clean_names(text: &str) -> String {
 /// the local page and its answers can be read by any program on this PC, and by another Windows user's.
 pub fn hide_secrets(text: &str) -> String {
     let found = re!(
-        r"(?i)gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+"
+        r"(?i)\b(?:gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)"
     );
     let out = found.replace_all(text, "<secret>");
     let out = re!(r"(?i)\bbearer\s+[\w.~+/=-]{12,}").replace_all(&out, "Bearer <secret>");
-    re!(r#"(?i)\b(token|key|password|passwd|pwd|secret)=[^\s"',;]+"#)
-        .replace_all(&out, "$1=<secret>")
+    // NAME=value for any name that holds one of these words (API_KEY, DB_PASSWORD, access_token, client_secret...).
+    let out = re!(r#"(?i)\b([\w.-]*(?:token|key|password|passwd|pwd|secret)[\w-]*)=[^\s"',;]+"#)
+        .replace_all(&out, "$1=<secret>");
+    // `password: value` and `"password": "value"`; "key:" alone is too common a word to hide.
+    re!(r#"(?i)\b([\w.-]*(?:token|password|passwd|secret|api[_-]?key)[\w-]*)("?\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s"',;]+)"#)
+        .replace_all(&out, "$1$2<secret>")
         .into_owned()
 }
 
@@ -185,9 +189,22 @@ mod tests {
 
     #[test]
     fn secrets_a_build_printed_are_hidden_but_the_rest_stays() {
-        let line = "FAILED login password=Hunter2-SECRET token=abc123, key=k9; ghp_abcdefghijklmnopqrstuvwxyz Authorization: Bearer abcdefghijklmnop1234";
+        let line = "FAILED login password=Hunter2-SECRET token=abc123, key=k9; ghp_abcdefghijklmnopqrstuvwxyz Authorization: Bearer abcdefghijklmnop1234 DB_PASSWORD=hunter4 API_KEY=abc999xyz GITHUB_TOKEN=ghx77 client_secret=zz88 password: hunter5 {\"password\": \"hunter6\", \"api_key\": \"k66\"}";
         let out = hide_secrets(line);
-        for gone in ["Hunter2", "abc123", "k9", "ghp_", "abcdefghijklmnop1234"] {
+        for gone in [
+            "Hunter2",
+            "abc123",
+            "k9",
+            "ghp_",
+            "abcdefghijklmnop1234",
+            "hunter4",
+            "abc999xyz",
+            "ghx77",
+            "zz88",
+            "hunter5",
+            "hunter6",
+            "k66",
+        ] {
             assert!(!out.contains(gone), "{gone} left in {out}");
         }
         assert!(out.starts_with("FAILED login password=<secret>"), "{out}");
@@ -195,6 +212,15 @@ mod tests {
             hide_secrets("error[E0308]: mismatched types"),
             "error[E0308]: mismatched types"
         );
+        // Ordinary words and names that merely contain "sk-" or "key" are left alone.
+        for plain in [
+            "C:\\work\\disk-image-backup-tool\\run.log",
+            "task-runner-integration-tests step",
+            "press any key: to continue",
+            "risk-assessment-of-everything-here",
+        ] {
+            assert_eq!(hide_secrets(plain), plain);
+        }
     }
 
     #[test]

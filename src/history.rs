@@ -130,7 +130,12 @@ impl History {
         };
         let Some(data) = data else {
             // Damaged (cut short, emptied, garbage): kept as it is, and Spine starts from nothing.
-            if let Some(kept) = set_aside(path) {
+            let moved = set_aside(path);
+            if moved.is_none() {
+                // Could not be moved out of the way (another program holds it): it is left as it is, not written over.
+                h.unread = true;
+            }
+            if let Some(kept) = moved {
                 crate::incidents::append(
                     &path.with_file_name("service.log"),
                     &format!(
@@ -267,7 +272,9 @@ impl History {
             match parsed {
                 Some(data) => disk.fill(&data),
                 None => {
-                    set_aside(&self.path);
+                    if set_aside(&self.path).is_none() {
+                        return;
+                    }
                 }
             }
             self.unread = false;
@@ -335,6 +342,36 @@ mod tests {
             assert_eq!(fresh.usual("build", "tests"), Some(5.0));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn a_damaged_file_that_cannot_be_moved_is_not_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("stuck");
+        let path = dir.join("history.json");
+        std::fs::write(&path, "{cut off").unwrap();
+        // Open for reading with no delete sharing: readable, but not renamable.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let mut h = History::load(&path, true);
+        h.add("build", "tests", 5.0);
+        h.save();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{cut off",
+            "the damaged file is still there"
+        );
+        drop(held);
+        h.save();
+        assert_eq!(kept(&dir).len(), 1, "once it can be moved, it is kept");
+        assert_eq!(
+            History::load(&path, true).usual("build", "tests"),
+            Some(5.0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
