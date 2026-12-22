@@ -16,12 +16,13 @@ use std::time::Duration;
 
 const W: i32 = 440;
 const H: i32 = 654;
-const UPDATE: (f32, f32, f32, f32) = (24.0, 610.0, 392.0, 30.0);
+const UPDATE: (f32, f32, f32, f32) = (24.0, 620.0, 392.0, 24.0);
 const TABS: [&str; 4] = ["Main", "Errors", "Details", "Slow"];
-const BUTTONS: [(&str, f32, f32); 3] = [
-    ("Open log", 24.0, 124.0),
-    ("Copy", 158.0, 124.0),
-    ("Stop Spine", 292.0, 124.0),
+const BUTTONS: [(&str, f32, f32); 4] = [
+    ("Open log", 24.0, 80.0),
+    ("Copy", 112.0, 58.0),
+    ("Slow report", 178.0, 94.0),
+    ("Stop Spine", 316.0, 100.0),
 ];
 /// How many rows of a text page fit.
 const ROWS: usize = 21;
@@ -50,6 +51,10 @@ struct State {
     /// Since when its task has had nothing to show, and whether the window should now close itself.
     over: Option<(u64, std::time::Instant)>,
     close: bool,
+    /// Where the tab underline slid from, and when; and since when the Stop button has been held.
+    ul_from: usize,
+    ul_at: Option<std::time::Instant>,
+    hold: Option<std::time::Instant>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -201,13 +206,13 @@ struct Page(Vec<(String, u32, bool)>);
 
 impl Page {
     fn head(&mut self, words: &str) {
-        self.0.push((words.to_string(), gdi::TEXT, true));
+        self.0.push((words.to_string(), gdi::pal().ink, true));
     }
 
     /// Long lines wrap rather than vanish.
     fn line(&mut self, words: &str, colour: u32) {
         let chars: Vec<char> = words.trim_end().chars().collect();
-        for part in chars.chunks(62).take(4) {
+        for part in chars.chunks(58).take(4) {
             self.0.push((part.iter().collect(), colour, false));
         }
     }
@@ -235,27 +240,27 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
         1 => {
             if any(&run["failed_tests"]) {
                 page.head("Failed tests");
-                page.lines(&run["failed_tests"], gdi::RED);
+                page.lines(&run["failed_tests"], gdi::pal().red);
             }
             if any(&run["errors"]["context"]) {
                 page.head("First error, with the lines around it");
-                page.lines(&run["errors"]["context"], gdi::DIM);
+                page.lines(&run["errors"]["context"], gdi::pal().mute);
                 page.head("All error lines");
-                page.lines(&run["errors"]["all"], gdi::DIM);
+                page.lines(&run["errors"]["all"], gdi::pal().mute);
             } else {
                 page.head("No errors in this run");
             }
         }
         2 => {
             page.head("Summaries");
-            page.lines(&run["details"]["summaries"], gdi::DIM);
+            page.lines(&run["details"]["summaries"], gdi::pal().mute);
             page.head(&format!(
                 "Warning lines: {}",
                 run["details"]["warnings"].as_u64().unwrap_or(0)
             ));
-            page.lines(&run["details"]["warning_lines"], gdi::AMBER);
+            page.lines(&run["details"]["warning_lines"], gdi::pal().amber);
             page.head("Skipped");
-            page.lines(&run["details"]["skipped"], gdi::DIM);
+            page.lines(&run["details"]["skipped"], gdi::pal().mute);
             if let (Some(cpu), Some(memory)) = (
                 s.view["pc"]["cpu"].as_u64(),
                 s.view["pc"]["memory"].as_u64(),
@@ -264,22 +269,22 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
             }
             if let Some(log) = run["log"].as_str() {
                 page.head("Log");
-                page.line(log, gdi::DIM);
+                page.line(log, gdi::pal().mute);
             }
         }
         _ => {
             page.head("Slower than usual");
             if any(&run["slow"]["over"]) {
-                page.lines(&run["slow"]["over"], gdi::AMBER);
+                page.lines(&run["slow"]["over"], gdi::pal().amber);
             } else {
-                page.line("Nothing was slower than usual.", gdi::GREEN);
+                page.line("Nothing was slower than usual.", gdi::pal().green);
             }
             page.head("Longest steps");
             for x in run["slow"]["longest"].as_array().into_iter().flatten() {
                 let took = span(x["seconds"].as_f64().unwrap_or(0.0));
                 page.line(
                     &format!("{took}  {}", x["name"].as_str().unwrap_or("")),
-                    gdi::DIM,
+                    gdi::pal().mute,
                 );
             }
             if let Some(tests) = run["slow"]["tests"].as_array() {
@@ -293,7 +298,7 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
                         .unwrap_or("");
                     page.line(
                         &format!("{}s  {name}", x["seconds"].as_f64().unwrap_or(0.0)),
-                        gdi::DIM,
+                        gdi::pal().mute,
                     );
                 }
             }
@@ -307,19 +312,19 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
 fn targets() -> Vec<(f32, f32, f32, f32)> {
     let w = W as f32;
     let mut all = vec![
-        (w - 160.0, 24.0, 58.0, 24.0),
-        (w - 86.0, 22.0, 32.0, 26.0),
-        (w - 50.0, 22.0, 32.0, 26.0),
+        (w - 112.0, 24.0, 72.0, 22.0),
+        (350.0, 24.0, 26.0, 24.0),
+        (390.0, 24.0, 26.0, 24.0),
     ];
-    all.extend((0..TABS.len()).map(|i| (24.0 + i as f32 * 99.0, 50.0, 95.0, 28.0)));
+    all.extend((0..TABS.len()).map(|i| (TAB_AT[i].0 - 8.0, 64.0, TAB_AT[i].1 + 16.0, 34.0)));
     all.extend([PICKER, PIN, POPOUT, UPDATE]);
-    all.extend(BUTTONS.iter().map(|&(_, x, width)| (x, 566.0, width, 34.0)));
+    all.extend(BUTTONS.iter().map(|&(_, x, width)| (x, 582.0, width, 32.0)));
     all
 }
 
-const PICKER: (f32, f32, f32, f32) = (24.0, 84.0, 232.0, 26.0);
-const PIN: (f32, f32, f32, f32) = (264.0, 84.0, 72.0, 26.0);
-const POPOUT: (f32, f32, f32, f32) = (344.0, 84.0, 72.0, 26.0);
+const PICKER: (f32, f32, f32, f32) = (24.0, 108.0, 176.0, 24.0);
+const PIN: (f32, f32, f32, f32) = (214.0, 108.0, 48.0, 24.0);
+const POPOUT: (f32, f32, f32, f32) = (262.0, 108.0, 60.0, 24.0);
 
 /// The choices in the session list: (session id, label).
 fn choices(s: &State) -> Vec<(String, String)> {
@@ -337,7 +342,7 @@ fn choices(s: &State) -> Vec<(String, String)> {
 }
 
 fn item(i: usize) -> (f32, f32, f32, f32) {
-    (24.0, 114.0 + i as f32 * 28.0, W as f32 - 48.0, 28.0)
+    (24.0, 138.0 + i as f32 * 28.0, W as f32 - 48.0, 28.0)
 }
 
 /// The job to show: the picked session's, else the latest.
@@ -372,10 +377,11 @@ fn hot(s: &State, x: f32, y: f32) -> bool {
     })
 }
 
-/// The banner at the top: which session or task this window watches, and which job.
+/// The banner is gone from the picture, but its words still say what this window follows: they sit in the title row.
 fn banner(s: &State) -> (u32, String) {
+    let p = gdi::pal();
     if !s.online {
-        return (gdi::LINE, "Spine is not running".to_string());
+        return (p.mute, "Spine is not running".to_string());
     }
     let named = |v: &Value| {
         v.as_str()
@@ -385,7 +391,7 @@ fn banner(s: &State) -> (u32, String) {
     };
     let task = &s.view["task"];
     if task.is_object() && s.task.is_some() {
-        let colour = task["colour"].as_u64().map_or(gdi::BLUE, |x| x as u32);
+        let colour = task["colour"].as_u64().map_or(p.ink, |x| x as u32);
         // A to-do list names what is being done now; a build's own step is its command, which is not for the banner.
         let job = task["now"]
             .as_str()
@@ -422,65 +428,152 @@ fn banner(s: &State) -> (u32, String) {
         None if job.is_object() => what,
         None => "Following whichever Claude session reports".to_string(),
     };
-    (gdi::BLUE, words)
+    (p.ink, words)
+}
+
+/// How long a tab's underline takes to slide, and how long the Stop button must be held.
+const GLIDE_MS: u128 = 160;
+const HOLD_MS: u128 = 700;
+/// Where each tab's word starts and how wide it is: the underline runs under the word.
+const TAB_AT: [(f32, f32); 4] = [(24.0, 33.0), (77.0, 40.0), (139.0, 43.0), (204.0, 29.0)];
+/// The top of the page under the pickers.
+const TOP: f32 = 142.0;
+
+/// Where the tab underline is now (start, width): sliding from the old tab to the new one, or resting.
+fn underline(s: &State) -> (f32, f32) {
+    let to = TAB_AT[s.tab];
+    match s.ul_at {
+        Some(at) if gdi::motion() && at.elapsed().as_millis() < GLIDE_MS => {
+            let t = at.elapsed().as_millis() as f32 / GLIDE_MS as f32;
+            let ease = 1.0 - (1.0 - t) * (1.0 - t);
+            let from = TAB_AT[s.ul_from.min(3)];
+            (
+                from.0 + (to.0 - from.0) * ease,
+                from.1 + (to.1 - from.1) * ease,
+            )
+        }
+        _ => to,
+    }
+}
+
+/// Something is moving and needs a fast redraw: a sliding underline or a held Stop button.
+fn animating(s: &State) -> bool {
+    s.hold.is_some()
+        || s.ul_at
+            .is_some_and(|at| gdi::motion() && at.elapsed().as_millis() < GLIDE_MS + 40)
+}
+
+/// What a verdict looks like without colour: a mark of its own shape, drawn at the left edge.
+fn mark(c: &Canvas, kind: &str, x: f32, cy: f32, colour: u32) {
+    match kind {
+        "running" => c.play(x + 3.0, cy, 18.0, colour),
+        "passed" => {
+            c.line((x + 2.0, cy + 1.0), (x + 8.0, cy + 8.0), 3.0, colour);
+            c.line((x + 8.0, cy + 8.0), (x + 20.0, cy - 8.0), 3.0, colour);
+        }
+        "stopped" => {
+            c.line((x + 2.0, cy - 9.0), (x + 20.0, cy + 9.0), 3.0, colour);
+            c.line((x + 20.0, cy - 9.0), (x + 2.0, cy + 9.0), 3.0, colour);
+        }
+        "unsure" => c.text_mid((x + 11.0, cy + 1.0), "?", 28.0, colour, gdi::Face::Bold),
+        "ended" => c.block(x + 3.0, cy - 8.0, 16.0, 16.0, colour),
+        _ => c.frame_t(x + 3.0, cy - 8.0, 16.0, 16.0, 2.0, colour),
+    }
+}
+
+/// A button: a 2px square frame in ink, bold words.  The ink fills it when the mouse is over.
+fn button(c: &Canvas, r: (f32, f32, f32, f32), label: &str, over: bool) {
+    let p = gdi::pal();
+    if over {
+        c.block(r.0, r.1, r.2, r.3, p.ink);
+    }
+    c.frame_t(r.0, r.1, r.2, r.3, 2.0, p.ink);
+    let ink = if over { p.bg } else { p.ink };
+    c.text_mid(
+        (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0),
+        label,
+        12.5,
+        ink,
+        gdi::Face::Bold,
+    );
+}
+
+/// Words that act as a link: underlined, the underline thicker when the mouse is over.
+fn link(c: &Canvas, x: f32, cy: f32, words: &str, over: bool, right: bool) {
+    let p = gdi::pal();
+    let width = c.measure(words, 12.5, gdi::Face::Body);
+    let x = if right { x - width } else { x };
+    c.text_in((x, cy), words, 12.5, p.ink, gdi::Face::Body);
+    c.block(x, cy + 8.0, width, if over { 2.0 } else { 1.0 }, p.ink);
+}
+
+/// A lowercase bold label that heads a section.
+fn label(c: &Canvas, y: f32, words: &str, colour: u32) {
+    c.text_in((24.0, y), words, 13.0, colour, gdi::Face::Bold);
+}
+
+/// A thin flat bar: a track and a fill from the left.
+fn bar(c: &Canvas, x: f32, cy: f32, width: f32, thick: f32, percent: f32, colour: u32) {
+    let p = gdi::pal();
+    c.block(x, cy - thick / 2.0, width, thick, p.track);
+    if percent > 0.0 {
+        c.block(
+            x,
+            cy - thick / 2.0,
+            (width * percent / 100.0).clamp(thick, width),
+            thick,
+            colour,
+        );
+    }
 }
 
 /// Title, history arrows, tabs and the bottom buttons: the same on every page.
 fn frame(c: &Canvas, s: &State) {
+    use gdi::Face;
+    let p = gdi::pal();
     let w = W as f32;
-    c.fill(0.0, 0.0, w, H as f32, 0.0, gdi::BG);
-    let (band, words) = banner(s);
-    c.fill(0.0, 0.0, w, 22.0, 0.0, band);
-    // Dark words on a light band, light words on a dark one.
-    let (r, g, b) = ((band >> 16) & 255, (band >> 8) & 255, band & 255);
-    let ink = if (r * 299 + g * 587 + b * 114) / 1000 > 140 {
-        gdi::BG
-    } else {
-        gdi::TEXT
-    };
-    c.text((24.0, 11.0), &short(&words, 52), 13.0, ink, true, true);
-    c.text((24.0, 36.0), "Spine", 24.0, gdi::TEXT, true, true);
-    c.text(
-        (90.0, 39.0),
-        concat!("v", env!("CARGO_PKG_VERSION"), " \u{b7} by nazmur"),
-        13.0,
-        gdi::DIM,
-        false,
-        true,
-    );
-    for r in targets().into_iter().take(3) {
-        if s.mouse.is_some_and(|m| within(m, r)) {
-            c.fill(r.0, r.1, r.2, r.3, 8.0, gdi::LINE);
+    c.block(0.0, 0.0, w, H as f32, p.bg);
+    let tg = targets();
+    let over = |i: usize| s.mouse.is_some_and(|m| within(m, tg[i]));
+    c.text_in((24.0, 35.0), "spine", 21.0, p.ink, Face::Head);
+    let by = 24.0 + c.measure("spine", 21.0, Face::Head) + 8.0;
+    c.text_in((by, 36.0), "by nazmur", 12.0, p.mute, Face::Body);
+    link(c, w - 104.0, 35.0, "Open page", over(0), true);
+    // History arrows: square boxes with the arrow drawn in the exact middle.
+    let newer = !s.chosen.is_empty();
+    for i in 0..2 {
+        let r = tg[i + 1];
+        let dead = i == 1 && !newer;
+        let hover = over(i + 1) && !dead;
+        let ink = if dead { p.rule } else { p.ink };
+        if hover {
+            c.block(r.0, r.1, r.2, r.3, p.ink);
         }
+        c.frame_t(r.0, r.1, r.2, r.3, 1.0, if dead { p.rule } else { p.ink });
+        let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+        let dir = if i == 0 { -1.0 } else { 1.0 };
+        let arrow = if hover { p.bg } else { ink };
+        c.line((cx - dir * 2.5, cy - 5.0), (cx + dir * 2.5, cy), 1.6, arrow);
+        c.line((cx + dir * 2.5, cy), (cx - dir * 2.5, cy + 5.0), 1.6, arrow);
     }
-    c.text_right((w - 104.0, 38.0), "Web \u{2197}", 13.0, gdi::DIM);
-    c.text((w - 70.0, 36.0), "\u{2039}", 26.0, gdi::TEXT, false, false);
-    let newer = if s.chosen.is_empty() {
-        gdi::LINE
-    } else {
-        gdi::TEXT
-    };
-    c.text((w - 34.0, 36.0), "\u{203a}", 26.0, newer, false, false);
     for (i, name) in TABS.iter().enumerate() {
-        let x = 24.0 + i as f32 * 99.0;
         let on = i == s.tab;
-        let back = if on {
-            gdi::BLUE
-        } else if hot(s, x + 1.0, 51.0) {
-            gdi::LINE
+        let ink = if on || hot(s, TAB_AT[i].0 + 1.0, 70.0) {
+            p.ink
         } else {
-            gdi::CARD
+            p.mute
         };
-        c.fill(x, 50.0, 95.0, 28.0, 9.0, back);
-        c.text(
-            (x + 47.5, 64.0),
-            name,
-            13.0,
-            if on { 0x00FF_FFFF } else { gdi::DIM },
-            on,
-            false,
+        c.text_in(
+            (TAB_AT[i].0, 77.0),
+            &name.to_lowercase(),
+            14.0,
+            ink,
+            Face::Bold,
         );
     }
+    c.rule(24.0, 97.0, w - 48.0, p.rule);
+    let (ux, uw) = underline(s);
+    c.block(ux, 96.0, uw, 2.0, p.ink);
     let picked = choices(s)
         .into_iter()
         .find(|c| c.0 == s.session)
@@ -488,113 +581,108 @@ fn frame(c: &Canvas, s: &State) {
     let session = if s.task.is_some() {
         "This window follows one task".to_string()
     } else if s.session.is_empty() {
-        "Claude session: latest".to_string()
+        "All sessions".to_string()
     } else {
         picked.unwrap_or_else(|| "That session has closed".to_string())
     };
-    for (r, words, on) in [
-        (
-            PICKER,
-            // A task's window has nothing to pick.
-            if s.task.is_some() {
-                session.clone()
-            } else {
-                format!("{} \u{25be}", short(&session, 30))
-            },
-            s.menu,
-        ),
-        (PIN, "On top".into(), s.pinned),
-        (POPOUT, "Pop out".into(), false),
-    ] {
-        let over = hot(s, r.0 + 1.0, r.1 + 1.0);
-        c.fill(
-            r.0,
-            r.1,
-            r.2,
-            r.3,
-            8.0,
-            if on {
-                gdi::BLUE
-            } else if over {
-                gdi::LINE
-            } else {
-                gdi::CARD
-            },
+    // The session box: a 1px frame; a task's window has nothing to pick, so it is words only.
+    c.frame_t(
+        PICKER.0,
+        PICKER.1,
+        PICKER.2,
+        PICKER.3,
+        1.0,
+        if s.menu { p.ink } else { p.ink },
+    );
+    if s.task.is_some() {
+        // A task window shows its task by name, in the task's own colour.
+        let (colour, words) = banner(s);
+        c.block(PICKER.0 + 8.0, PICKER.1 + 5.0, 4.0, 14.0, colour);
+        c.text_in(
+            (PICKER.0 + 20.0, PICKER.1 + 12.0),
+            &short(&words, 22),
+            12.5,
+            p.ink,
+            Face::Body,
         );
-        c.text(
-            (r.0 + r.2 / 2.0, r.1 + 13.0),
-            &words,
-            12.0,
-            if on { 0x00FF_FFFF } else { gdi::TEXT },
-            false,
-            false,
+    } else {
+        c.text_in(
+            (PICKER.0 + 10.0, PICKER.1 + 12.0),
+            &short(&session, 26),
+            12.5,
+            p.ink,
+            Face::Body,
         );
     }
-    let over = hot(s, UPDATE.0 + 1.0, UPDATE.1 + 1.0);
-    c.fill(
-        UPDATE.0,
-        UPDATE.1,
-        UPDATE.2,
-        UPDATE.3,
-        10.0,
-        if over { gdi::LINE } else { gdi::CARD },
+    if s.task.is_none() {
+        let (cx, cy) = (PICKER.0 + PICKER.2 - 13.0, PICKER.1 + 12.0);
+        c.line((cx - 3.5, cy - 1.5), (cx, cy + 2.0), 1.4, p.mute);
+        c.line((cx, cy + 2.0), (cx + 3.5, cy - 1.5), 1.4, p.mute);
+    }
+    // "On top" is a link that stays bold while it is on.
+    let pin_over = hot(s, PIN.0 + 1.0, PIN.1 + 1.0);
+    link(
+        c,
+        PIN.0 + 2.0,
+        120.0,
+        if s.pinned { "Pinned" } else { "Pin" },
+        pin_over || s.pinned,
+        false,
     );
-    let words = if let Some(found) = offered(s) {
+    let pop_over = hot(s, POPOUT.0 + 1.0, POPOUT.1 + 1.0);
+    link(c, POPOUT.0 + 2.0, 120.0, "Pop out", pop_over, false);
+    for (label, x, width) in BUTTONS {
+        let r = (x, 582.0, width, 32.0);
+        let stop = label == "Stop Spine";
+        let label = match (stop, s.online) {
+            (true, false) => "Start Spine",
+            (true, true) if s.hold.is_some() => "Keep holding\u{2026}",
+            (true, true) => "Hold to stop",
+            _ => label,
+        };
+        let hover = hot(s, x + 1.0, 583.0);
+        button(c, r, label, hover);
+        if let (true, Some(at)) = (stop && s.online, s.hold) {
+            // A red line grows along the bottom edge while the button is held.
+            let done = (at.elapsed().as_millis() as f32 / HOLD_MS as f32).min(1.0);
+            c.block(r.0, r.1 + r.3 - 4.0, r.2 * done, 4.0, p.red);
+        }
+    }
+    // The update line: plain small words.
+    let offer = offered(s);
+    let words = if let Some(found) = &offer {
         format!("{found} Press to update.")
     } else if s.update.is_empty() {
         concat!(
-            "Check for updates \u{b7} you have ",
-            env!("CARGO_PKG_VERSION")
+            "Spine ",
+            env!("CARGO_PKG_VERSION"),
+            " \u{b7} press to check for updates"
         )
         .to_string()
     } else {
         s.update.clone()
     };
-    c.text(
-        (w / 2.0, 625.0),
+    let hover = hot(s, UPDATE.0 + 1.0, UPDATE.1 + 1.0);
+    c.text_in(
+        (24.0, 631.0),
         &short(&words, 62),
-        13.0,
-        gdi::TEXT,
-        false,
-        false,
-    );
-    for (label, x, width) in BUTTONS {
-        let label = if label == "Stop Spine" && !s.online {
-            "Start Spine"
+        11.5,
+        if offer.is_some() || hover {
+            p.ink
         } else {
-            label
-        };
-        let over = hot(s, x + 1.0, 567.0);
-        c.fill(
-            x,
-            566.0,
-            width,
-            34.0,
-            10.0,
-            if over { gdi::LINE } else { gdi::CARD },
-        );
-        c.outline(
-            x,
-            566.0,
-            width,
-            34.0,
-            10.0,
-            if over { gdi::BLUE } else { gdi::LINE },
-        );
-        c.text(
-            (x + width / 2.0, 583.0),
-            label,
-            14.0,
-            gdi::TEXT,
-            false,
-            false,
-        );
-    }
+            p.mute
+        },
+        if offer.is_some() {
+            Face::Bold
+        } else {
+            Face::Body
+        },
+    );
     if !s.said.is_empty() {
-        c.text((w / 2.0, 550.0), &s.said, 12.0, gdi::AMBER, false, false);
+        c.text_in((24.0, 562.0), &s.said, 12.0, p.amber, Face::Body);
     } else if !s.chosen.is_empty() {
         let note = "An earlier run. \u{203a} goes back to the newest.";
-        c.text((w / 2.0, 550.0), note, 12.0, gdi::DIM, false, false);
+        c.text_in((24.0, 562.0), note, 12.0, p.mute, Face::Body);
     }
 }
 
@@ -609,131 +697,238 @@ fn offered(s: &State) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Everything Claude is doing: one bar for all of it, and a small one for each task.
-fn overview(c: &Canvas, tasks: &[Value]) {
+/// The word and mark for a task's state in the overview.
+fn task_verdict(state: &str) -> (&'static str, &'static str) {
+    match state {
+        "failed" => ("stopped", "Failed"),
+        "done" => ("passed", "Passed"),
+        "active" => ("running", "Building"),
+        _ => ("", "Quiet"),
+    }
+}
+
+fn tone_of(kind: &str) -> u32 {
+    let p = gdi::pal();
+    match kind {
+        "running" => p.blue,
+        "passed" => p.green,
+        "stopped" => p.red,
+        "unsure" | "ended" => p.amber,
+        _ => p.mute,
+    }
+}
+
+/// A small mark in a row (the same shapes as the big ones).
+fn small_mark(c: &Canvas, kind: &str, x: f32, cy: f32, colour: u32) {
+    match kind {
+        "running" => c.play(x + 1.0, cy, 10.0, colour),
+        "passed" => c.tick_mark(x, cy, colour),
+        "stopped" => {
+            c.line((x + 1.0, cy - 5.0), (x + 11.0, cy + 5.0), 1.8, colour);
+            c.line((x + 11.0, cy - 5.0), (x + 1.0, cy + 5.0), 1.8, colour);
+        }
+        "skip" => c.line((x + 1.0, cy), (x + 10.0, cy), 1.8, colour),
+        _ => c.ring(x + 5.0, cy, 4.5, colour),
+    }
+}
+
+/// "3 things going on": every task, one row each, then what was slow and the last run.
+fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
+    use gdi::Face;
+    let p = gdi::pal();
     let w = W as f32;
     let shown: Vec<&Value> = tasks.iter().take(3).collect();
-    c.fill(
-        24.0,
-        118.0,
-        w - 48.0,
-        58.0 + shown.len() as f32 * 20.0,
-        14.0,
-        gdi::CARD,
+    label(
+        c,
+        TOP + 15.0,
+        &format!("{} things going on", tasks.len()),
+        p.ink,
     );
-    // What is being worked on counts, builds and to-do lists alike; with nothing going, everything does.
-    // The bar and the words above it are over the same tasks.
-    let active = tasks.iter().filter(|t| t["state"] == "active").count();
-    let counted: Vec<&Value> = tasks
-        .iter()
-        .filter(|t| active == 0 || t["state"] == "active")
-        .collect();
-    let (mut done, mut total, mut sum) = (0u64, 0u64, 0.0);
-    for t in &counted {
-        done += t["done"].as_u64().unwrap_or(0);
-        total += t["total"].as_u64().unwrap_or(0);
-        sum += t["percent"].as_f64().unwrap_or(0.0);
-    }
-    let percent = (sum / counted.len().max(1) as f64) as f32;
-    c.text((42.0, 136.0), "All tasks", 14.0, gdi::TEXT, true, true);
-    let words = if total > 0 {
-        format!("{active} working \u{b7} {done} of {total} steps")
-    } else {
-        format!("{active} working")
-    };
-    c.text_right((w - 42.0, 136.0), &words, 13.0, gdi::DIM);
-    bar(c, 150.0, percent, gdi::BLUE);
+    c.rule(24.0, TOP + 28.0, w - 48.0, p.rule);
     for (i, t) in shown.iter().enumerate() {
-        let y = 178.0 + i as f32 * 20.0;
+        let y = TOP + 51.0 + i as f32 * 54.0;
+        if i > 0 {
+            c.rule(24.0, y - 27.0, w - 48.0, p.rule);
+        }
         let colour = t["colour"].as_u64().unwrap_or(0) as u32;
-        c.fill(42.0, y - 4.0, 8.0, 8.0, 4.0, colour);
+        c.block(24.0, y - 13.0, 10.0, 26.0, colour);
         let title = t["title"]
             .as_str()
             .filter(|x| !x.is_empty())
             .unwrap_or("Claude");
-        c.text((58.0, y), &short(title, 26), 13.0, gdi::TEXT, false, true);
-        let part = t["percent"].as_f64().unwrap_or(0.0) as f32;
-        c.fill(250.0, y - 3.0, 100.0, 6.0, 3.0, gdi::TRACK);
-        if part > 0.0 {
-            let ink = if t["state"] == "failed" {
-                gdi::RED
-            } else {
-                colour
-            };
-            c.fill(250.0, y - 3.0, part.clamp(6.0, 100.0), 6.0, 3.0, ink);
-        }
-        let figure = match (t["done"].as_u64(), t["total"].as_u64()) {
-            (Some(d), Some(n)) => format!("{d}/{n}"),
-            _ => format!("{}%", part.round()),
-        };
-        c.text_right((w - 42.0, y), &figure, 12.0, gdi::DIM);
-    }
-}
-
-/// A progress bar with its figure at the end.
-fn bar(c: &Canvas, y: f32, percent: f32, colour: u32) {
-    let width = W as f32 - 130.0;
-    c.fill(42.0, y, width, 10.0, 5.0, gdi::TRACK);
-    if percent > 0.0 {
-        c.fill(
-            42.0,
+        c.text_in((44.0, y - 7.0), &short(title, 22), 13.5, p.ink, Face::Bold);
+        let sub = t["now"].as_str().filter(|x| !x.is_empty()).unwrap_or("");
+        c.text_in((44.0, y + 9.0), &short(sub, 24), 11.5, p.mute, Face::Body);
+        let (kind, word) = task_verdict(t["state"].as_str().unwrap_or(""));
+        let tone = tone_of(kind);
+        small_mark(
+            c,
+            if kind.is_empty() { "todo" } else { kind },
+            200.0,
             y,
-            (width * percent / 100.0).max(10.0),
-            10.0,
-            5.0,
-            colour,
+            tone,
         );
+        c.text_in((218.0, y), word, 12.5, tone, Face::Bold);
+        let part = t["percent"].as_f64().unwrap_or(0.0) as f32;
+        bar(c, 292.0, y, 80.0, 6.0, part, tone);
+        let figure = t["seconds"]
+            .as_f64()
+            .map(span)
+            .or_else(|| match (t["done"].as_u64(), t["total"].as_u64()) {
+                (Some(d), Some(n)) => Some(format!("{d}/{n}")),
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("{}%", part.round()));
+        c.text_right_in((w - 24.0, y), &figure, 11.5, p.ink, Face::Mono);
     }
-    c.text_right(
-        (W as f32 - 42.0, y + 5.0),
-        &format!("{}%", percent.round()),
-        13.0,
-        gdi::TEXT,
+    let run = &s.view["run"];
+    let mut y = TOP + 51.0 + shown.len() as f32 * 54.0 + 4.0;
+    label(c, y, "slow spots", p.ink);
+    y += 20.0;
+    let mut any_line = false;
+    for x in run["slow"]["over"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(2)
+    {
+        c.text_in((24.0, y), &short(x, 58), 12.5, p.mute, Face::Body);
+        y += 18.0;
+        any_line = true;
+    }
+    if !any_line {
+        c.text_in(
+            (24.0, y),
+            "Nothing was slower than usual.",
+            12.5,
+            p.mute,
+            Face::Body,
+        );
+        y += 18.0;
+    }
+    y += 10.0;
+    label(c, y, "last run", p.ink);
+    let last = match run["state"].as_str() {
+        Some(state) if !state.is_empty() && state != "running" => format!(
+            "{} {}, took {}.",
+            run["project"].as_str().unwrap_or("The last run"),
+            match state {
+                "passed" => "passed",
+                "stopped" => "failed",
+                "unsure" => "was not proven",
+                _ => "ended",
+            },
+            span(run["elapsed"].as_f64().unwrap_or(0.0))
+        ),
+        _ => "Nothing has finished yet.".to_string(),
+    };
+    c.text_in(
+        (24.0, y + 20.0),
+        &short(&last, 58),
+        12.5,
+        p.mute,
+        Face::Body,
     );
 }
 
-/// Claude's own job, from its to-do list.
+/// Claude's own job, from its to-do list: a heading, one bar, and what it is doing now.
 fn job_card(c: &Canvas, job: &Value) {
+    use gdi::Face;
+    let p = gdi::pal();
     let w = W as f32;
     let (done, total) = (
         job["done"].as_u64().unwrap_or(0),
         job["total"].as_u64().unwrap_or(0),
     );
-    c.fill(24.0, 118.0, w - 48.0, 96.0, 14.0, gdi::CARD);
     let title = format!("Claude \u{b7} {}", job["title"].as_str().unwrap_or(""));
-    c.text(
-        (42.0, 138.0),
-        &short(&title, 30),
-        14.0,
-        gdi::TEXT,
-        true,
-        true,
-    );
+    label(c, TOP + 15.0, &short(&title, 30), p.ink);
     let left = job["left"]
         .as_f64()
         .map(|l| format!(" \u{b7} about {} left", span(l)))
         .unwrap_or_default();
     c.text_right(
-        (w - 42.0, 138.0),
+        (w - 24.0, TOP + 15.0),
         &format!("{done} of {total}{left}"),
-        13.0,
-        gdi::DIM,
+        12.0,
+        p.mute,
     );
     let percent = job["percent"].as_f64().unwrap_or(0.0) as f32;
     bar(
         c,
-        160.0,
+        24.0,
+        TOP + 36.0,
+        w - 48.0,
+        8.0,
         percent,
-        if done == total { gdi::GREEN } else { gdi::BLUE },
+        if done == total { p.green } else { p.blue },
     );
     let now = job["current"]
         .as_str()
         .unwrap_or(if done == total { "All done" } else { "" });
-    c.text((42.0, 194.0), &short(now, 54), 13.0, gdi::DIM, false, true);
+    c.text_in(
+        (24.0, TOP + 58.0),
+        &short(now, 54),
+        12.5,
+        p.mute,
+        Face::Body,
+    );
 }
 
-/// A to-do list, step by step.
-fn steps_of(c: &Canvas, job: &Value, mut y: f32) {
+/// The headings over the steps table.
+fn steps_head(c: &Canvas, y: f32) {
+    let p = gdi::pal();
+    let w = W as f32;
+    label(c, y, "steps", p.ink);
+    c.text_in((48.0, y + 21.0), "Step", 11.0, p.mute, gdi::Face::Body);
+    c.text_right_in((w - 76.0, y + 21.0), "Took", 11.0, p.mute, gdi::Face::Body);
+    c.text_right_in(
+        (w - 24.0, y + 21.0),
+        "Usually",
+        11.0,
+        p.mute,
+        gdi::Face::Body,
+    );
+}
+
+/// One step: its mark, name, bar, and times, with a hairline above it.
+fn step_row(c: &Canvas, kind: &str, y: f32, name: &str, fill: f32, took: &str, usual: &str) {
+    use gdi::Face;
+    let p = gdi::pal();
+    let w = W as f32;
+    let tone = match kind {
+        "done" => p.green,
+        "now" => p.blue,
+        "failed" => p.red,
+        _ => p.mute,
+    };
+    let mark_kind = match kind {
+        "done" => "passed",
+        "now" => "running",
+        "failed" => "stopped",
+        "skip" => "skip",
+        _ => "todo",
+    };
+    c.rule(24.0, y - 13.0, w - 48.0, p.rule);
+    small_mark(c, mark_kind, 24.0, y, tone);
+    let ink = if kind == "todo" || kind == "skip" {
+        p.mute
+    } else {
+        p.ink
+    };
+    let face = if kind == "now" || kind == "failed" {
+        Face::Bold
+    } else {
+        Face::Body
+    };
+    c.text_in((48.0, y), &short(name, 24), 12.5, ink, face);
+    bar(c, 222.0, y, 80.0, 6.0, fill, tone);
+    c.text_right_in((w - 76.0, y), took, 11.5, ink, Face::Mono);
+    c.text_right_in((w - 24.0, y), usual, 11.5, p.mute, Face::Mono);
+}
+
+/// A to-do list, step by step (a task window with nothing building).
+fn steps_of(c: &Canvas, job: &Value, y0: f32) {
     let steps = job["steps"]
         .as_array()
         .map(Vec::as_slice)
@@ -741,23 +936,23 @@ fn steps_of(c: &Canvas, job: &Value, mut y: f32) {
     // Around the one being worked on, when they do not all fit.
     let now = steps.iter().position(|x| x["state"] == "now").unwrap_or(0);
     let from = now.saturating_sub(4).min(steps.len().saturating_sub(11));
+    let mut y = y0;
     for item in steps.iter().skip(from).take(11) {
         let kind = item["state"].as_str().unwrap_or("");
-        match kind {
-            "done" => c.tick_mark(26.0, y, gdi::GREEN),
-            "now" => c.fill(28.0, y - 4.0, 8.0, 8.0, 4.0, gdi::BLUE),
-            _ => c.fill(28.0, y - 4.0, 8.0, 8.0, 4.0, gdi::LINE),
-        }
-        let ink = if kind == "todo" { gdi::DIM } else { gdi::TEXT };
-        c.text(
-            (48.0, y),
-            &short(item["name"].as_str().unwrap_or(""), 44),
-            14.0,
-            ink,
-            false,
-            true,
+        let fill = match kind {
+            "done" => 100.0,
+            _ => 0.0,
+        };
+        step_row(
+            c,
+            kind,
+            y,
+            item["name"].as_str().unwrap_or(""),
+            fill,
+            "\u{2013}",
+            "\u{2013}",
         );
-        y += 24.0;
+        y += 26.0;
     }
 }
 
@@ -767,35 +962,13 @@ fn unknown(run: &Value) -> bool {
 }
 
 fn main_page(c: &Canvas, s: &State) {
+    use gdi::Face;
+    let p = gdi::pal();
     let w = W as f32;
     let job = job_of(s);
     // A picked session without a to-do list says so, rather than showing another session's.
     let waiting = !s.session.is_empty() && !job.is_object();
     let shows_job = (job.is_object() || waiting) && s.chosen.is_empty() && s.online;
-    let tasks = s.view["tasks"].as_array().map_or(0, Vec::len);
-    let several =
-        s.task.is_none() && s.session.is_empty() && s.chosen.is_empty() && s.online && tasks >= 2;
-    if several {
-        overview(
-            c,
-            s.view["tasks"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-        );
-    } else if shows_job && job.is_object() {
-        job_card(c, job);
-    } else if shows_job {
-        c.fill(24.0, 118.0, w - 48.0, 96.0, 14.0, gdi::CARD);
-        c.text(
-            (w / 2.0, 166.0),
-            "No to-do list in this session yet.",
-            14.0,
-            gdi::DIM,
-            false,
-            false,
-        );
-    }
     let tasks = s.view["tasks"]
         .as_array()
         .map(Vec::as_slice)
@@ -806,72 +979,100 @@ fn main_page(c: &Canvas, s: &State) {
         && s.chosen.is_empty()
         && s.online
         && tasks.len() >= 2;
-    let shows_job = shows_job && !all;
-    let top = if all {
-        186.0 + tasks.len().min(3) as f32 * 20.0
+    if all {
+        return overview(c, s, tasks);
+    }
+    let mut top = TOP;
+    if shows_job && job.is_object() {
+        job_card(c, job);
+        top = TOP + 84.0;
     } else if shows_job {
-        224.0
-    } else {
-        118.0
-    };
+        c.text_in(
+            (24.0, TOP + 15.0),
+            "No to-do list in this session yet.",
+            13.0,
+            p.mute,
+            Face::Body,
+        );
+        top = TOP + 40.0;
+    }
     let run = &s.view["run"];
     // A task that is not building has no result to show: its to-do list is what is going on.
     if s.online && s.task.is_some() && run.is_null() && job.is_object() {
-        return steps_of(c, job, top + 6.0);
+        steps_head(c, top + 10.0);
+        return steps_of(c, job, top + 56.0);
     }
     let state = run["state"].as_str().unwrap_or("");
     let (tone, title) = match state {
-        _ if !s.online => (gdi::DIM, "Not running"),
-        "running" => (gdi::BLUE, "Building"),
-        "passed" => (gdi::GREEN, "Passed"),
-        "unsure" => (gdi::AMBER, "Not proven"),
-        "stopped" => (gdi::RED, "Failed"),
-        "ended" => (gdi::AMBER, "Ended"),
-        _ => (gdi::DIM, "Idle"),
+        _ if !s.online => (p.mute, "Not running"),
+        "running" => (p.blue, "Building"),
+        "passed" => (p.green, "Passed"),
+        "unsure" => (p.amber, "Not proven"),
+        "stopped" => (p.red, "Failed"),
+        "ended" => (p.amber, "Ended"),
+        _ => (p.mute, "Idle"),
     };
-    c.fill(24.0, top, w - 48.0, 128.0, 14.0, gdi::CARD);
-    c.outline(24.0, top, w - 48.0, 128.0, 14.0, tone);
-    c.fill(42.0, top + 24.0, 12.0, 12.0, 6.0, tone);
-    c.text((64.0, top + 30.0), title, 26.0, gdi::TEXT, true, true);
+    // The verdict: its mark, the word in its colour, then the step, a bar and the times.  Never colour alone.
+    mark(c, if s.online { state } else { "" }, 24.0, top + 23.0, tone);
+    c.text_in((61.0, top + 23.0), title, 32.0, tone, Face::Head);
     let steps = run["steps"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let detail = if !s.online {
-        "Press Start Spine below.".to_string()
+    let (headline, sub) = if !s.online {
+        (
+            "Spine is not running".to_string(),
+            "Press Start Spine below.".to_string(),
+        )
     } else if state == "running" {
         // A command run through check.py has one step, its command: that belongs to Details, not here.
-        let step = if run["kind"] == "task" {
-            "Running"
+        let step = if run["kind"] == "task" || steps.len() <= 1 {
+            "Running".to_string()
         } else {
-            run["step"].as_str().unwrap_or("")
+            sentence(&plain_step(run["step"].as_str().unwrap_or("")))
         };
-        match run["left"].as_f64().filter(|l| *l >= 1.0 && !unknown(run)) {
-            Some(left) => format!("{step} \u{b7} {} left", span(left)),
-            None => format!(
-                "{step} \u{b7} running {}",
-                span(run["elapsed"].as_f64().unwrap_or(0.0))
+        let done = steps.iter().filter(|x| x["state"] == "done").count();
+        let sofar = span(run["elapsed"].as_f64().unwrap_or(0.0));
+        let sub = match run["left"].as_f64().filter(|l| *l >= 1.0 && !unknown(run)) {
+            Some(left) => format!(
+                "{done} of {} steps \u{b7} {sofar} so far, usually {}",
+                steps.len(),
+                span(run["elapsed"].as_f64().unwrap_or(0.0) + left)
             ),
-        }
+            None => format!("{done} of {} steps \u{b7} running {sofar}", steps.len()),
+        };
+        (step, sub)
     } else if state.is_empty() {
-        "This window updates when a build or test starts.".to_string()
-    } else {
-        let project = run["project"]
-            .as_str()
-            .map(|p| format!("{p} \u{b7} "))
-            .unwrap_or_default();
-        format!(
-            "{project}took {}",
-            span(run["elapsed"].as_f64().unwrap_or(0.0))
+        (
+            "Nothing running".to_string(),
+            "This window updates when a build or test starts.".to_string(),
         )
+    } else {
+        let done = steps.iter().filter(|x| x["state"] == "done").count();
+        let head = match state {
+            "passed" => format!("All {} steps passed", steps.len().max(done)),
+            "stopped" => run["step"]
+                .as_str()
+                .filter(|x| !x.is_empty())
+                .map_or("Stopped".to_string(), |x| {
+                    format!("Stopped at {}", plain_step(x))
+                }),
+            "unsure" => "Not proven: do not count this as a pass".to_string(),
+            _ => "Ended before it finished".to_string(),
+        };
+        let elapsed = run["elapsed"].as_f64().unwrap_or(0.0);
+        let when = run["started"]
+            .as_f64()
+            .map(|at| format!("Finished {} \u{b7} ", clock(at + elapsed)))
+            .unwrap_or_default();
+        (head, format!("{when}took {}", span(elapsed)))
     };
-    c.text(
-        (42.0, top + 64.0),
-        &short(&detail, 52),
+    c.text_in(
+        (24.0, top + 56.0),
+        &short(&headline, 48),
         14.0,
-        gdi::DIM,
-        false,
-        true,
+        p.ink,
+        Face::Bold,
     );
     let percent = match state {
         "running" => run["percent"].as_f64().unwrap_or(0.0),
@@ -882,144 +1083,235 @@ fn main_page(c: &Canvas, s: &State) {
                 / steps.len().max(1) as f64
         }
     } as f32;
+    // Nothing is drawn as a bar when Spine is not running: a full grey bar looked like a result.
+    if s.online {
+        if state == "running" && unknown(run) && percent <= 0.0 {
+            // Nothing to measure against: a block travels, saying "working" without claiming a figure.
+            let at = if gdi::motion() {
+                (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis())
+                    % 1600) as f32
+                    / 1600.0
+            } else {
+                0.3
+            };
+            let width = w - 48.0;
+            c.block(24.0, top + 69.0, width, 8.0, p.track);
+            let from = at * (width + 90.0) - 90.0;
+            let (left, right) = (from.max(0.0), (from + 90.0).min(width));
+            if right - left > 4.0 {
+                c.block(24.0 + left, top + 69.0, right - left, 8.0, tone);
+            }
+        } else {
+            bar(c, 24.0, top + 73.0, w - 48.0, 8.0, percent, tone);
+        }
+    }
+    c.text_in(
+        (24.0, top + 96.0),
+        &short(&sub, 58),
+        12.0,
+        p.mute,
+        Face::Body,
+    );
     if !s.online {
         return;
     }
-    if state == "running" && unknown(run) && percent <= 0.0 {
-        // Nothing to measure against: a block that travels says "working" without claiming a figure.
-        let width = w - 84.0;
-        let at = (std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis())
-            % 1600) as f32
-            / 1600.0;
-        let from = at * (width + 90.0) - 90.0;
-        c.fill(42.0, top + 92.0, width, 10.0, 5.0, gdi::TRACK);
-        let (left, right) = (from.max(0.0), (from + 90.0).min(width));
-        if right - left > 10.0 {
-            c.fill(42.0 + left, top + 92.0, right - left, 10.0, 5.0, tone);
-        }
-    } else {
-        bar(c, top + 92.0, percent, tone);
-    }
 
-    let mut y = top + 156.0;
+    let mut y = top + 125.0;
     // A run with one step or none would look idle: show what it is writing instead.
     if state == "running" && steps.len() <= 1 {
         let counter = run["counter"].as_str().unwrap_or("");
         if !counter.is_empty() {
-            c.text((24.0, y), &short(counter, 52), 16.0, gdi::TEXT, true, true);
+            c.text_in((24.0, y), &short(counter, 52), 16.0, p.ink, Face::Bold);
             y += 28.0;
         }
-        c.text((24.0, y), "Latest output", 12.0, gdi::DIM, false, true);
-        y += 20.0;
+        label(c, y, "latest output", p.ink);
+        y += 22.0;
         let line: Vec<char> = run["last_line"].as_str().unwrap_or("").chars().collect();
-        for part in line.chunks(60).take(3) {
-            c.text(
+        for part in line.chunks(58).take(3) {
+            c.text_in(
                 (24.0, y),
                 &part.iter().collect::<String>(),
-                12.0,
-                gdi::TEXT,
-                false,
-                true,
+                11.5,
+                p.mute,
+                Face::Mono,
             );
-            y += 18.0;
+            y += 17.0;
         }
         let quiet = run["quiet_for"].as_f64().unwrap_or(0.0);
         if quiet >= 30.0 {
-            c.text(
+            c.text_in(
                 (24.0, y + 8.0),
                 &format!("Nothing new written for {}", span(quiet)),
                 12.0,
-                gdi::AMBER,
-                false,
-                true,
+                p.amber,
+                Face::Body,
             );
         }
         return;
+    }
+    // While it runs, what it last wrote sits above the steps.
+    if state == "running" {
+        let last = run["last_line"].as_str().unwrap_or("").trim();
+        if !last.is_empty() {
+            label(c, y, "latest output", p.ink);
+            c.text_in((24.0, y + 21.0), &short(last, 58), 11.5, p.mute, Face::Mono);
+            y += 48.0;
+        }
+    }
+    // The first error, in a soft panel, with where it is.
+    if state == "stopped" || state == "unsure" {
+        let why = run["diagnosis"]["why"].as_str().unwrap_or("");
+        let context: Vec<&str> = run["errors"]["context"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|l| !l.trim().is_empty())
+            .take(3)
+            .collect();
+        label(c, y, "first error", tone);
+        c.block(24.0, y + 14.0, w - 48.0, 72.0, p.code);
+        let lines: Vec<&str> = if context.is_empty() {
+            vec![why]
+        } else {
+            context
+        };
+        for (i, l) in lines.iter().enumerate() {
+            c.text_in(
+                (36.0, y + 32.0 + i as f32 * 18.0),
+                &short(l.trim_end(), 50),
+                11.5,
+                if i == 0 { p.ink } else { p.mute },
+                Face::Mono,
+            );
+        }
+        y += 108.0;
     }
     // Instant steps are noise once they are done; the newest rows win.
     let shown: Vec<&Value> = steps
         .iter()
         .filter(|x| x["state"] != "done" || x["seconds"].as_f64().unwrap_or(0.0) >= 1.0)
         .collect();
-    let room = if all || shows_job { 4 } else { 9 };
+    let room = if state == "stopped" || state == "unsure" {
+        5
+    } else {
+        7
+    };
+    steps_head(c, y);
+    y += 46.0;
+    let stopped = state == "stopped" || state == "unsure";
     for item in shown.iter().skip(shown.len().saturating_sub(room)) {
         let kind = item["state"].as_str().unwrap_or("");
-        let colour = match kind {
-            "done" => gdi::GREEN,
-            "now" => gdi::BLUE,
-            "failed" => gdi::RED,
-            _ => gdi::LINE,
-        };
-        if kind == "done" {
-            c.tick_mark(26.0, y, colour);
+        let kind = if kind == "todo" && stopped {
+            "skip"
         } else {
-            c.fill(28.0, y - 4.0, 8.0, 8.0, 4.0, colour);
-        }
-        let ink = if kind == "todo" { gdi::DIM } else { gdi::TEXT };
-        c.text(
-            (48.0, y),
-            &short(item["name"].as_str().unwrap_or(""), 34),
-            14.0,
-            ink,
-            false,
-            true,
+            kind
+        };
+        let took = item["seconds"].as_f64();
+        let usual = item["usual"].as_f64().filter(|u| *u > 0.0);
+        let fill = match (kind, took, usual) {
+            ("done", _, _) => 100.0,
+            ("now" | "failed", Some(t), Some(u)) => (100.0 * t / u).min(100.0) as f32,
+            ("failed", _, _) => 100.0,
+            _ => 0.0,
+        };
+        step_row(
+            c,
+            kind,
+            y,
+            &plain_step(item["name"].as_str().unwrap_or("")),
+            fill,
+            &took.map_or("\u{2013}".to_string(), span),
+            &usual.map_or("\u{2013}".to_string(), span),
         );
-        if let Some(seconds) = item["seconds"].as_f64() {
-            c.text_right((w - 24.0, y), &span(seconds), 13.0, gdi::DIM);
-        }
-        y += 24.0;
+        y += 26.0;
     }
-    if state == "stopped" || state == "unsure" {
-        y += 8.0;
-        let why = run["diagnosis"]["why"].as_str().unwrap_or("");
-        let tone = if state == "unsure" {
-            gdi::AMBER
-        } else {
-            gdi::RED
-        };
-        if y < 530.0 {
-            c.text((24.0, y), &short(why, 58), 14.0, tone, true, true);
-        }
-    } else if let Some(alert) = s.view["alerts"][0]["text"].as_str() {
-        if y < 525.0 {
-            c.text(
-                (24.0, y + 8.0),
-                &short(alert, 58),
-                13.0,
-                gdi::AMBER,
-                false,
-                true,
-            );
+    if !stopped {
+        if let Some(alert) = s.view["alerts"][0]["text"].as_str() {
+            if y < 540.0 {
+                c.text_in(
+                    (24.0, y + 10.0),
+                    &short(alert, 58),
+                    12.5,
+                    p.amber,
+                    Face::Body,
+                );
+            }
         }
     }
 }
 
+/// The first letter in capitals.
+fn sentence(words: &str) -> String {
+    let mut chars = words.chars();
+    chars
+        .next()
+        .map(|f| f.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// A time of day as people say it: 6:11 PM.
+fn clock(epoch: f64) -> String {
+    let (_, _, _, hour, minute, _) = monitor_core::win::local(epoch);
+    let (h12, half) = match hour {
+        0 => (12, "AM"),
+        1..=11 => (hour, "AM"),
+        12 => (12, "PM"),
+        _ => (hour - 12, "PM"),
+    };
+    format!("{h12}:{minute:02} {half}")
+}
+
+/// A step named by its raw command reads as plain words: the program and what it was asked to do.
+fn plain_step(name: &str) -> String {
+    let name = name.trim();
+    let looks_raw =
+        name.contains(['\\', '/', '=']) || name.starts_with("python ") || name.starts_with("bash ");
+    if !looks_raw {
+        return name.to_string();
+    }
+    let word = name.split_whitespace().next().unwrap_or(name);
+    let word = word.rsplit(['\\', '/']).next().unwrap_or(word);
+    let word = word.trim_end_matches(".exe");
+    format!("Running {word}")
+}
+
 fn draw(c: &Canvas, s: &State) {
+    use gdi::Face;
+    let p = gdi::pal();
     frame(c, s);
     if s.menu {
+        // The list covers what is under it.
+        let n = choices(s).len();
+        c.block(24.0, 134.0, W as f32 - 48.0, 4.0 + n as f32 * 28.0, p.bg);
+        c.frame_t(
+            24.0,
+            134.0,
+            W as f32 - 48.0,
+            4.0 + n as f32 * 28.0,
+            1.0,
+            p.ink,
+        );
         for (i, (id, label)) in choices(s).into_iter().enumerate() {
             let r = item(i);
             let over = s.mouse.is_some_and(|m| within(m, r));
-            c.fill(
-                r.0,
-                r.1,
-                r.2,
-                r.3 - 2.0,
-                6.0,
-                if over { gdi::LINE } else { gdi::CARD },
-            );
-            if id == s.session {
-                c.tick_mark(r.0 + 10.0, r.1 + 13.0, gdi::BLUE);
+            if over {
+                c.block(r.0 + 1.0, r.1, r.2 - 2.0, r.3 - 2.0, p.ink);
             }
-            c.text(
-                (r.0 + 30.0, r.1 + 13.0),
+            let ink = if over { p.bg } else { p.ink };
+            let face = if id == s.session {
+                Face::Bold
+            } else {
+                Face::Body
+            };
+            c.text_in(
+                (r.0 + 12.0, r.1 + 13.0),
                 &short(&label, 48),
-                13.0,
-                gdi::TEXT,
-                false,
-                true,
+                12.5,
+                ink,
+                face,
             );
         }
         return;
@@ -1028,15 +1320,12 @@ fn draw(c: &Canvas, s: &State) {
         return main_page(c, s);
     }
     for (i, (line, colour, heading)) in rows(s).iter().skip(s.scroll).take(ROWS).enumerate() {
-        let size = if *heading { 13.0 } else { 12.0 };
-        c.text(
-            (24.0, 124.0 + i as f32 * 19.0),
-            line,
-            size,
-            *colour,
-            *heading,
-            true,
-        );
+        let y = 156.0 + i as f32 * 19.0;
+        if *heading {
+            c.text_in((24.0, y), &line.to_lowercase(), 13.0, *colour, Face::Bold);
+        } else {
+            c.text_in((24.0, y), line, 11.5, *colour, Face::Mono);
+        }
     }
 }
 
@@ -1126,12 +1415,12 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
         {
             s.session = id;
         }
-    } else if (22.0..48.0).contains(&y) {
-        if x > w - 52.0 {
+    } else if (22.0..50.0).contains(&y) {
+        if x >= 388.0 {
             step_history(s, false);
-        } else if x > w - 90.0 {
+        } else if x >= 348.0 {
             step_history(s, true);
-        } else if x > w - 160.0 {
+        } else if x > w - 114.0 && x < w - 36.0 {
             // A page from a stopped monitor would be dead: start it first.
             if ask(port, "GET", "/health").is_some() || start_spine(&s.data) {
                 browser(self::port(&s.data));
@@ -1140,9 +1429,12 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
                 s.said = "Spine did not start".into();
             }
         }
-    } else if (50.0..78.0).contains(&y) {
-        s.tab = (((x - 24.0) / 99.0).max(0.0) as usize).min(TABS.len() - 1);
-        s.scroll = 0;
+    } else if (62.0..100.0).contains(&y) {
+        let tab = (0..TABS.len())
+            .rev()
+            .find(|i| x >= TAB_AT[*i].0 - 8.0)
+            .unwrap_or(0);
+        pick_tab(s, tab);
     } else if within(at, PICKER) {
         s.menu = s.task.is_none();
     } else if within(at, PIN) {
@@ -1152,7 +1444,7 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
         pop_out();
     } else if within(at, UPDATE) {
         update_button(s);
-    } else if (566.0..600.0).contains(&y) {
+    } else if (582.0..614.0).contains(&y) {
         match BUTTONS
             .iter()
             .find(|b| x >= b.1 && x <= b.1 + b.2)
@@ -1175,6 +1467,7 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
                 }
                 .into();
             }
+            Some("Slow report") => pick_tab(s, 3),
             Some("Copy") => {
                 let words = s.view["run"]["summary"].as_str().unwrap_or("");
                 let done = !words.is_empty() && copy(words);
@@ -1185,11 +1478,8 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
                 }
                 .into();
             }
-            Some("Stop Spine") if s.online => {
-                let _ = ask(port, "POST", "/quit");
-                s.online = false;
-                s.said = "Spine stopped".into();
-            }
+            // Stopping the monitor takes a hold: the timer ends it once the button has been held long enough.
+            Some("Stop Spine") if s.online => s.hold = Some(std::time::Instant::now()),
             Some("Stop Spine") => {
                 s.online = start_spine(&s.data);
                 s.said = if s.online {
@@ -1202,6 +1492,24 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             _ => {}
         }
     }
+}
+
+/// Shows another tab; the underline slides there from where it is.
+fn pick_tab(s: &mut State, tab: usize) {
+    if tab != s.tab {
+        s.ul_from = s.tab;
+        s.ul_at = Some(std::time::Instant::now());
+        s.tab = tab;
+    }
+    s.scroll = 0;
+}
+
+/// The held Stop button has been held long enough: end the monitor.
+fn finish_hold(s: &mut State) {
+    s.hold = None;
+    let _ = ask(port(&s.data), "POST", "/quit");
+    s.online = false;
+    s.said = "Spine stopped".into();
 }
 
 /// Is something being built or tested right now?
@@ -1297,12 +1605,25 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
                     && run["state"] == "running"
                     && unknown(run)
                     && run["percent"].as_f64().unwrap_or(0.0) <= 0.0
+                    && gdi::motion()
+            });
+            let busy = with_state(|s| {
+                if s.hold.is_some_and(|at| at.elapsed().as_millis() >= HOLD_MS) {
+                    finish_hold(s);
+                }
+                animating(s)
             });
             unsafe {
                 gdi::SetTimer(
                     window,
                     1,
-                    if moving == Some(true) { 60 } else { 500 },
+                    if busy == Some(true) {
+                        16
+                    } else if moving == Some(true) {
+                        60
+                    } else {
+                        500
+                    },
                     std::ptr::null(),
                 )
             };
@@ -1325,6 +1646,10 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
                     ((lp >> 16) & 0xFFFF) as i16 as f32 / s.scale,
                 );
                 press(window, s, x, y);
+                if animating(s) {
+                    // SAFETY: our own live window; the faster timer drives the slide or the hold.
+                    unsafe { gdi::SetTimer(window, 1, 16, std::ptr::null()) };
+                }
             });
             redraw();
         }
@@ -1346,8 +1671,16 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
             });
             gdi::watch_leave(window);
         }
+        // Letting go early cancels a held Stop.
+        0x0202 => {
+            with_state(|s| s.hold = None);
+            redraw();
+        }
         0x02A3 => {
-            with_state(|s| s.mouse = None);
+            with_state(|s| {
+                s.mouse = None;
+                s.hold = None;
+            });
             redraw();
         }
         // The hand over anything clickable inside the window; the usual arrows and resize cursors elsewhere.
@@ -1359,6 +1692,21 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
             }
             // SAFETY: the default handling of a message for our window.
             return unsafe { gdi::DefWindowProcW(window, message, wp, lp) };
+        }
+        // Left and right change tab, 1 to 4 pick one: the window can be used without the mouse.
+        0x0100 => {
+            with_state(|s| {
+                let tab = match wp {
+                    0x25 => Some(s.tab.saturating_sub(1)),
+                    0x27 => Some((s.tab + 1).min(TABS.len() - 1)),
+                    0x31..=0x34 => Some(wp - 0x31),
+                    _ => None,
+                };
+                if let Some(tab) = tab {
+                    pick_tab(s, tab);
+                }
+            });
+            redraw();
         }
         // The wheel scrolls the text pages.
         0x020A => {
@@ -1413,6 +1761,9 @@ pub fn run(data: PathBuf, another: bool, task: Option<(String, i32, Option<Strin
         task: task.clone(),
         over: None,
         close: false,
+        ul_from: 0,
+        ul_at: None,
+        hold: None,
     });
     let spot = place.and_then(|_| saved_spot(&data));
     std::thread::spawn(move || poll(data, task));
