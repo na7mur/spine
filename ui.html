@@ -60,11 +60,11 @@ td{padding:4px 0;overflow-wrap:anywhere}td+td{text-align:right;color:var(--dim);
   <button class="tab" data-view="main"><kbd>M</kbd>Main</button>
   <button class="tab" data-view="details"><kbd>D</kbd>Details</button>
   <button class="tab" data-view="errors"><kbd>E</kbd>Errors</button>
+  <button class="tab" data-view="report"><kbd>R</kbd>Slow</button>
 </div>
 <div class="row" style="margin:6px 0 12px">
   <button id="bLog"><kbd>L</kbd>Open log</button>
   <button id="bCopy"><kbd>C</kbd>Copy</button>
-  <button id="bSlow" data-view="report"><kbd>R</kbd>Slow report</button>
   <button id="bQuit"><kbd>Q</kbd>Close</button>
   <button id="bStop" title="Ends the background program">Stop monitor</button>
   <span class="dim" id="note">connecting…</span>
@@ -252,7 +252,6 @@ const openFile = what => data?.run && post(`/open/${what}?run=${encodeURICompone
 document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => show(b.dataset.view));
 $("picker").onchange = e => { chosen = e.target.value; e.target.blur(); refresh(); };
 $("bLog").onclick = () => openFile("log");
-$("bSlow").onclick = () => show("report");
 $("bCopy").onclick = copy;
 $("bQuit").onclick = () => window.close();
 $("bStop").onclick = () => post("/quit").then(() => say("Monitor stopped"));
