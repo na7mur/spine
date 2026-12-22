@@ -30,6 +30,12 @@ pub struct RunFacts {
     pub last: f64,
 }
 
+/// How long a run took: until it ended, and only until now while it is still going.  A finished run's time must not
+/// keep growing with the clock.
+pub fn run_seconds(created: f64, ended: Option<f64>, now: f64) -> f64 {
+    (ended.unwrap_or(now) - created).max(0.0)
+}
+
 /// Running, ten minutes past its last word, or two hours when it failed: a failure waits to be seen.
 pub fn shown(r: &RunFacts, now: f64) -> bool {
     let failed = r.state == "stopped" || r.state == "unsure";
@@ -271,6 +277,14 @@ impl Windows {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_finished_runs_time_stops_when_it_ends() {
+        use super::run_seconds;
+        assert_eq!(run_seconds(100.0, Some(111.0), 500.0), 11.0);
+        assert_eq!(run_seconds(100.0, None, 142.0), 42.0);
+        assert_eq!(run_seconds(100.0, Some(90.0), 500.0), 0.0);
+    }
+
     use super::*;
 
     fn run(id: &str, session: &str, state: &'static str, last: f64) -> RunFacts {
