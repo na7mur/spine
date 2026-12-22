@@ -581,6 +581,13 @@ fn main() {
             wanted("--disconnect-claude"),
         )));
     }
+    if wanted("--forget-access") {
+        let ok = control::forget_access(&data_folder());
+        if let Err(why) = &ok {
+            eprintln!("{why}");
+        }
+        std::process::exit(i32::from(ok.is_err()));
+    }
     if wanted("--mcp") {
         mcp::serve(data_folder());
         return;
