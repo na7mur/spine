@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -858,6 +859,36 @@ def child_env(done: list[str] | None) -> dict:
             "PYTHONUNBUFFERED": "1", "SPINE_DONE": ";".join(done or [])}
 
 
+# How long a command that was asked to stop (Ctrl+Break) gets to finish by itself before it is ended.
+STOP_GRACE = float(os.environ.get("SPINE_STOP_GRACE") or 3)
+asked_to_stop = False
+
+
+def on_break(*_):
+    global asked_to_stop
+    asked_to_stop = True
+
+
+def wait_for_command(child: subprocess.Popen) -> tuple[int, bool]:
+    """(exit code, was it asked to stop).  Spine's Stop sends this wrapper Ctrl+Break: the command gets the same, a few
+    seconds to clean up, and is then ended with everything it started."""
+    asked_at = None
+    while True:
+        try:
+            return child.wait(timeout=0.2), asked_at is not None
+        except subprocess.TimeoutExpired:
+            pass
+        if asked_to_stop and asked_at is None:
+            asked_at = time.monotonic()
+            try:
+                os.kill(child.pid, signal.CTRL_BREAK_EVENT)         # it was started in a group of its own
+            except (OSError, AttributeError, ValueError):
+                pass
+        if asked_at is not None and time.monotonic() - asked_at > STOP_GRACE:
+            subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
+            child.kill()
+
+
 def run_unwatched(folder: str, command: list[str] | str, done: list[str] | None) -> int:
     """Spine cannot keep a log (disk full, folder locked, antivirus): the user's command still runs, and its own exit
     code is what counts.  Its output goes to this console instead."""
@@ -891,6 +922,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
                 partial: str = "", more: bool = False, sticky: str = "",
                 pending: bool = False, title: str = "") -> int:
     """The command's output goes to a log the monitor follows; the caller only gets the outcome."""
+    stopped = False
     try:
         (DATA / "runs").mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -938,8 +970,9 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         args = command if shell else [shutil.which(command[0]) or command[0], *command[1:]]
         print(f"watching: {log}", flush=True)
         try:
+            # By Spine: in a group of its own, on this wrapper's hidden console, so Spine's Stop can ask it politely.
             child = subprocess.Popen(args, shell=shell, cwd=folder, stdout=out, stderr=err,
-                                     creationflags=NO_WINDOW if by_spine else 0,
+                                     creationflags=0x00000200 if by_spine and os.name == "nt" else 0,
                                      env=child_env(done))
         except OSError as problem:                  # a typo, a missing program, a folder path Windows will not accept
             said = f"Could not start: {could_not_start(command, problem)}"
@@ -948,7 +981,11 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
             code = 127
         else:
             held = kill_with_me(child) if by_spine else None
-            code = child.wait()
+            if by_spine and hasattr(signal, "SIGBREAK"):
+                signal.signal(signal.SIGBREAK, on_break)
+            code, stopped = wait_for_command(child)
+            if stopped:
+                code = code or 130                  # a run somebody stopped is never a pass, however politely it ended
             del held
     took = int((time.monotonic() - started) * 1000)
     # Written whole or not at all, after the child has ended, with how much each stream holds.
@@ -965,7 +1002,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         pass                                        # Spine's own trouble never changes how the command ended
     steps, failures = reached(log)
     # Asked before anything is recorded: the monitor reads more than this script does.
-    seen = from_monitor(log.name) or {}
+    seen = {} if stopped else from_monitor(log.name) or {}
     if not code and not unproven and seen.get("state") in ("unsure", "stopped", "ended"):
         wrong = unproven = str(seen.get("diagnosis", {}).get("why") or "The monitor saw a failure in the output.")
     # The state is taken again: a build may write files, and what was built is what counts.
