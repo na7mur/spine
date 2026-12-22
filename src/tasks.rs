@@ -143,7 +143,8 @@ pub fn list(runs: &[RunFacts], jobs: &Value, now: f64) -> Vec<Value> {
             state == "active",
             r.last,
             json!({"key": key, "title": r.title, "colour": colour(&key), "state": state,
-                   "done": null, "total": null, "percent": r.percent, "now": r.step, "run": r.id}),
+                   "done": null, "total": null, "percent": r.percent, "now": r.step, "run": r.id,
+                   "seconds": r.elapsed.round()}),
         ));
     }
     out.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));

@@ -480,6 +480,50 @@ impl Canvas {
         extent[0] as f32 / self.k
     }
 
+    /// A frame with softly rounded corners, `t` logical pixels thick, drawn inside the rectangle.
+    pub fn frame_round(&self, rect: (f32, f32, f32, f32), r: f32, t: f32, colour: u32) {
+        let (x, y, w, h) = rect;
+        let path = self.path(x + t / 2.0, y + t / 2.0, w - t, h - t, r);
+        let mut pen: HANDLE = std::ptr::null_mut();
+        // SAFETY: as in outline.
+        unsafe {
+            GdipCreatePen1(0xFF00_0000 | colour, t * self.k, 2, &mut pen);
+            GdipDrawPath(self.g, pen, path);
+            GdipDeletePen(pen);
+            GdipDeletePath(path);
+        }
+    }
+
+    /// A small solid triangle pointing down, centred on the point.
+    pub fn tri_down(&self, cx: f32, cy: f32, half: f32, colour: u32) {
+        let k = self.k;
+        let mut path: HANDLE = std::ptr::null_mut();
+        let mut brush: HANDLE = std::ptr::null_mut();
+        // SAFETY: path and brush are created, used and freed here.
+        unsafe {
+            GdipCreatePath(0, &mut path);
+            GdipAddPathLine(
+                path,
+                (cx - half) * k,
+                (cy - half / 2.0) * k,
+                (cx + half) * k,
+                (cy - half / 2.0) * k,
+            );
+            GdipAddPathLine(
+                path,
+                (cx + half) * k,
+                (cy - half / 2.0) * k,
+                cx * k,
+                (cy + half / 2.0) * k,
+            );
+            GdipClosePathFigure(path);
+            GdipCreateSolidFill(0xFF00_0000 | colour, &mut brush);
+            GdipFillPath(self.g, brush, path);
+            GdipDeleteBrush(brush);
+            GdipDeletePath(path);
+        }
+    }
+
     /// A circle outline centred on the point.
     pub fn ring(&self, cx: f32, cy: f32, r: f32, colour: u32) {
         let mut pen: HANDLE = std::ptr::null_mut();
