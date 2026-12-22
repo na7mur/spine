@@ -3,6 +3,7 @@
 
 //! Spine's own window: a small native view of the running monitor, so no browser is needed.
 
+use crate::control;
 use monitor_core::gdi::{self, Canvas, HANDLE};
 use monitor_core::text::span;
 use serde_json::Value;
@@ -93,12 +94,17 @@ fn port(data: &std::path::Path) -> u16 {
 
 /// One request to the monitor on this PC; the body of the answer.
 fn ask(port: u16, method: &str, path: &str) -> Option<String> {
+    ask_with(port, method, path, "")
+}
+
+/// The same, with the control token for the routes that start or end things.
+fn ask_with(port: u16, method: &str, path: &str, token: &str) -> Option<String> {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut s = TcpStream::connect_timeout(&address, Duration::from_millis(400)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     write!(
         s,
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Monitor: 1\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Monitor: 1\r\nX-Spine-Control: {token}\r\n\r\n"
     )
     .ok()?;
     let mut answer = String::new();
@@ -366,6 +372,8 @@ fn clickable(s: &State, m: (f32, f32)) -> bool {
         (0..choices(s).len()).any(|i| within(m, item(i)))
     } else {
         targets().into_iter().any(|r| within(m, r))
+            || (shows_overview(s)
+                && overview_row_at(m.1, s.view["tasks"].as_array().map_or(0, Vec::len)).is_some())
     }
 }
 
@@ -690,6 +698,27 @@ fn offered(s: &State) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Which overview row (0 to 2) a click at this height is on, if any.  Rows are 54 high, the first centred 51 below TOP.
+fn overview_row_at(y: f32, rows: usize) -> Option<usize> {
+    let first = TOP + 51.0 - 27.0;
+    if y < first {
+        return None;
+    }
+    let i = ((y - first) / 54.0) as usize;
+    (i < rows.min(3)).then_some(i)
+}
+
+/// Is the main window showing the list of every task?
+fn shows_overview(s: &State) -> bool {
+    s.task.is_none()
+        && s.session.is_empty()
+        && s.chosen.is_empty()
+        && s.online
+        && s.tab == 0
+        && !s.menu
+        && s.view["tasks"].as_array().map_or(0, Vec::len) >= 2
+}
+
 /// The word and mark for a task's state in the overview.
 fn task_verdict(state: &str) -> (&'static str, &'static str) {
     match state {
@@ -736,6 +765,12 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
         TOP + 15.0,
         &format!("{} things going on", tasks.len()),
         p.ink,
+    );
+    c.text_right(
+        (w - 24.0, TOP + 15.0),
+        "Click one to open its window",
+        11.0,
+        p.mute,
     );
     c.rule(24.0, TOP + 28.0, w - 48.0, p.rule);
     for (i, t) in shown.iter().enumerate() {
@@ -1428,6 +1463,29 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             .find(|i| x >= TAB_AT[*i].0 - 8.0)
             .unwrap_or(0);
         pick_tab(s, tab);
+    } else if let Some(row) = shows_overview(s)
+        .then(|| overview_row_at(y, s.view["tasks"].as_array().map_or(0, Vec::len)))
+        .flatten()
+    {
+        // A task whose window was closed comes back: the same request Claude's window tool makes.
+        let key = s.view["tasks"][row]["key"]
+            .as_str()
+            .unwrap_or("")
+            .replace(' ', "%20");
+        let token = std::fs::read_to_string(control::token_file(&s.data)).unwrap_or_default();
+        let done = !key.is_empty()
+            && ask_with(
+                port,
+                "POST",
+                &format!("/window?action=open&target={key}"),
+                token.trim(),
+            )
+            .is_some_and(|b| b.contains("\"ok\":true"));
+        s.said = if done {
+            "Opened that task's window".into()
+        } else {
+            "Could not open that window".into()
+        };
     } else if within(at, PICKER) {
         s.menu = s.task.is_none();
     } else if within(at, PIN) {
@@ -1771,4 +1829,27 @@ pub fn run(data: PathBuf, another: bool, task: Option<(String, i32, Option<Strin
         at: spot,
     };
     gdi::run(&shape, scale, handle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_finds_the_overview_row_under_it() {
+        assert_eq!(overview_row_at(TOP + 20.0, 3), None, "above the first row");
+        assert_eq!(overview_row_at(TOP + 40.0, 3), Some(0));
+        assert_eq!(overview_row_at(TOP + 51.0 + 54.0, 3), Some(1));
+        assert_eq!(overview_row_at(TOP + 51.0 + 108.0, 3), Some(2));
+        assert_eq!(
+            overview_row_at(TOP + 51.0 + 162.0, 3),
+            None,
+            "there is no fourth row"
+        );
+        assert_eq!(
+            overview_row_at(TOP + 51.0 + 108.0, 2),
+            None,
+            "only two tasks"
+        );
+    }
 }
