@@ -309,11 +309,12 @@ def main(exe_arg, pictures):
         if tasks:
             t = tasks[0]
             t.shot().save(pictures / "click-task-window.png")
-            was = t.topmost()
+            before = t.shot()
             t.click(240, 120)
-            note("task window", "Pin (pressed at the middle of the link) toggles on top", t.topmost() != was)
+            after = t.shot()
+            note("task window", "Pin (pressed at the middle of the link) says Pinned", changed(before, after, t.region((214, 108, 100, 24))) > 20)
             t.click(240, 120)
-            note("task window", "and toggles back", t.topmost() == was)
+            note("task window", "and goes back to Pin", changed(before, t.shot(), t.region((214, 108, 100, 24))) < 5)
             t.click(310, 120)
             time.sleep(2)
             note("task window", "Pop out opens another window", len(spine_windows(exe)) >= 3)
