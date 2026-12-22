@@ -188,7 +188,7 @@ fn events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
     loop {
         let version = shared.wait(seen);
         let text = if version != seen {
-            let status = shared.lock().status();
+            let status = text::hide_secrets_in(shared.lock().status());
             format!("data: {status}\n\n")
         } else {
             ": alive\n\n".to_string()
@@ -428,7 +428,7 @@ fn serve(
         &mut stream,
         "200 OK",
         "application/json",
-        body.to_string().as_bytes(),
+        text::hide_secrets_in(body).to_string().as_bytes(),
     )
 }
 

@@ -24,6 +24,8 @@ python tools/update_keeps_connector.py target/release/spine.exe $([ -f target/ol
 step "update keeps the connector"
 python tools/slow_clients_test.py target/release/spine.exe
 step "slow clients"
+python tools/secrets_http_test.py target/release/spine.exe
+step "secrets hidden"
 mkdir -p out
 "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" //Q installer/spine.iss
 step "installer files"

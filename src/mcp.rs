@@ -46,13 +46,7 @@ fn hide_words(data: &Path) -> Vec<String> {
 }
 
 fn scrub(text: &str, hidden: &[String]) -> String {
-    let secrets = re!(
-        r"(?i)gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+"
-    );
-    let mut out = secrets.replace_all(text, "<secret>").into_owned();
-    out = re!(r"(?i)\b(token|key|password|secret)=\S+")
-        .replace_all(&out, "$1=<secret>")
-        .into_owned();
+    let mut out = monitor_core::text::hide_secrets(text);
     out = re!(r"(?i)\b(?:https?|wss?|ftp|file)://\S+")
         .replace_all(&out, "<url>")
         .into_owned();
