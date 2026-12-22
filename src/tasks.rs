@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Accents that are never read as a result: no green, red or amber.
 const COLOURS: [u32; 8] = [
-    0x5B8CFF, 0xA56BFF, 0x3DD6D0, 0xFF6BC1, 0x7C7CFF, 0x4FC3F7, 0xD18BFF, 0x8FA3C8,
+    0x3B6FE0, 0x8A4FD0, 0x0F9A9A, 0xFF6BC1, 0x7C7CFF, 0x4FC3F7, 0xD18BFF, 0x8FA3C8,
 ];
 /// The most task windows open at once.
 pub const MOST: usize = 4;
@@ -53,12 +53,12 @@ pub fn assign(tasks: &mut [Value], given: &mut Vec<(String, u32)>) {
         let had = given.iter().find(|g| &g.0 == key).map(|g| g.1);
         // Its old colour, unless a task already listed has taken it while this one was away.
         let found = had.filter(|c| !used.contains(c)).unwrap_or_else(|| {
-            let first = colour(key);
-            let at = COLOURS.iter().position(|c| *c == first).unwrap_or(0);
-            let free = (0..COLOURS.len())
-                .map(|i| COLOURS[(at + i) % COLOURS.len()])
+            // The first free colour in the list: blue, then purple, then teal, the same in light and dark.
+            let free = COLOURS
+                .iter()
+                .copied()
                 .find(|c| !used.contains(c))
-                .unwrap_or(first);
+                .unwrap_or_else(|| colour(key));
             given.retain(|g| &g.0 != key);
             given.push((key.clone(), free));
             free
@@ -277,6 +277,21 @@ impl Windows {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_first_tasks_get_blue_then_purple_then_teal() {
+        let mut tasks = vec![
+            serde_json::json!({"key": "a"}),
+            serde_json::json!({"key": "b"}),
+            serde_json::json!({"key": "c"}),
+        ];
+        super::assign(&mut tasks, &mut vec![]);
+        let got: Vec<u64> = tasks
+            .iter()
+            .map(|t| t["colour"].as_u64().unwrap())
+            .collect();
+        assert_eq!(got, vec![0x3B6FE0, 0x8A4FD0, 0x0F9A9A]);
+    }
+
     #[test]
     fn a_finished_runs_time_stops_when_it_ends() {
         use super::run_seconds;
