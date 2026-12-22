@@ -9,13 +9,19 @@ use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const ERROR: &str = r"FullyQualifiedErrorId|^error(\[E\d+\])?:|^FAILED |^FAIL  |^Traceback |SystemExit|was not found|is missing|^ERROR[: ]|panicked at|^test result: FAILED|^PyInstaller failed|MemoryError|No space left|^Diff in |Windows fatal exception|Fatal Python error";
+const ERROR: &str = r"^fatal: |^error(\[E\d+\])?:|^FAILED |^FAIL  |^Traceback |SystemExit|was not found|is missing|^ERROR[: ]|panicked at|^test result: FAILED|^PyInstaller failed|MemoryError|No space left|^Diff in |Windows fatal exception|Fatal Python error";
 const NOISE: &str = r"^\s*$|^\d+ INFO:|^\s+\^|^\s*~|CategoryInfo|^\s+\+ \.\.\.|DeprecationWarning|^\s*lt\.|^qt\.|WARNING: Failed to collect submodules|failed during activation|^PASS  |^SKIP  |^Adding imports:";
 /// Failures of other tools: npm, TypeScript, .NET and MSVC, gcc, CMake, Gradle, Go, Docker, make, git.
-const GENERIC: &str = r"^npm ERR!|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|: error: |^Build FAILED|^FAILURE: Build failed|^BUILD FAILED|^CMake Error|^--- FAIL:|^ERROR \[|^Tests:\s+\d+ failed|^fatal: |^make(?:\[\d+\])?: \*\*\* |^panic: |^Unhandled exception";
-const FAILURE: &str = r"^error\[E\d+\]:|^error: (?:could not compile|test failed|aborting)|^npm ERR!|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|^--- FAIL:|^Tests:\s+\d+ failed|^Build FAILED|^FAILURE: Build failed|^BUILD FAILED|^FAIL \[|^Summary \[.*\b[1-9]\d* failed|^make(?:\[\d+\])?: \*\*\* |^CMake Error|^panic: |^Unhandled exception|^\S+:\d+:\d+: (?:fatal )?error: |^error: (?:failed to|linking|linker|subprocess)";
-const STOPS: &str = r"FullyQualifiedErrorId";
-const SOFT: &str = r"^Traceback |SystemExit|was not found|is missing|^ERROR[: ]|panicked at";
+const GENERIC: &str = r"^npm (?:ERR!|error)(?:\s|$)|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|: error: |^Build FAILED|^FAILURE: Build failed|^BUILD FAILED|^CMake Error|^--- FAIL:|^ERROR \[|^Tests:\s+[1-9]\d* failed|^make(?:\[\d+\])?: \*\*\* |^panic: |^Unhandled exception";
+/// The words that mean a run failed.  check.py keeps the very same list: test_spine.py fails if the two differ.
+const FAILURE: &str = r"^error\[E\d+\]:|^error: (?:could not compile|test failed|aborting)|^npm (?:ERR!|error)(?:\s|$)|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|^--- FAIL:|^Tests:\s+[1-9]\d* failed|^Build FAILED|^FAILURE: Build failed|^BUILD FAILED|^FAIL \[|^FAIL  |^FAILED |^test result: FAILED|^Summary \[.*\b[1-9]\d* failed|^make(?:\[\d+\])?: \*\*\* |^CMake Error|^panic: |^Unhandled exception|^\S+:\d+:\d+: (?:fatal )?error: |^error: (?:failed to|linking|linker|subprocess)";
+/// A PowerShell error record.  The same words in documentation, or in the NativeCommandError wrapper, are not one.
+const POWERSHELL_ERROR: &str = r"^\s*\+?\s*FullyQualifiedErrorId\s*:\s*\S";
+/// A test runner's closing line, whole: a count quoted inside other words is not one.
+const SUMMARY: &str = r"^(?:=+ )?(?:\d+ [A-Za-z ]+?(?:, )?)+ in [\d.]+s(?: \([^)]*\))?(?: =+)?$|^(?:=+ )?no tests ran in [\d.]+s|^test result: ";
+const ANSI: &str = r"\x1b\[[0-9;?]*[ -/]*[@-~]";
+const SOFT: &str =
+    r"^fatal: |^Traceback |SystemExit|was not found|is missing|^ERROR[: ]|panicked at";
 
 #[cfg(test)]
 mod tests {
@@ -189,6 +195,443 @@ mod tests {
         let run = fed(&["[time] compile: 0:12", "Done: all good"]);
         assert_eq!(run.state, State::Passed);
     }
+
+    // ---- the outside reviews' watched-log findings (R3) -------------------------------------------------------------
+
+    /// A real file for a watched log, written to in steps like a build would.
+    struct Scratch {
+        dir: PathBuf,
+        run: Run,
+        h: History,
+        at: f64,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("spine-r3-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let run = Run::new(&dir.join("build.log"), Some(1_797_000_000.0));
+            Scratch {
+                dir,
+                run,
+                h: History::default(),
+                at: 1_797_000_001.0,
+            }
+        }
+        fn put(&self, file: &str, text: &str, append: bool) {
+            use std::io::Write;
+            let path = self.dir.join(file);
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(append)
+                .truncate(!append)
+                .open(path)
+                .unwrap();
+            f.write_all(text.as_bytes()).unwrap();
+        }
+        fn out(&mut self, text: &str) -> &mut Scratch {
+            self.put("build.log", text, true);
+            self
+        }
+        fn err(&mut self, text: &str) -> &mut Scratch {
+            self.put("build.err", text, true);
+            self
+        }
+        fn read(&mut self) -> State {
+            self.at += 1.0;
+            self.run.read(&self.h, self.at);
+            self.run.state
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn done_failed_is_not_success() {
+        let mut s = Scratch::new("done-failed");
+        s.out("[time] compile: 0:12\npackage cancelled\nDone: FAILED\n");
+        assert_ne!(s.read(), State::Passed);
+    }
+
+    #[test]
+    fn a_failure_after_done_takes_the_pass_back() {
+        // In the same read, and in a later one.
+        let mut s = Scratch::new("later-failure");
+        s.out("preparing package\nDone: prepare\nFAILED tests/test_pack.py::test_zip - missing archive\n");
+        assert_ne!(s.read(), State::Passed);
+        let mut s = Scratch::new("later-failure-2");
+        s.out("preparing package\nDone: prepare\n");
+        assert_eq!(s.read(), State::Passed);
+        s.out("FAILED tests/test_pack.py::test_zip - missing archive\n");
+        assert_ne!(s.read(), State::Passed);
+        assert!(
+            std::mem::take(&mut s.run.revoked),
+            "the monitor is told to say it again"
+        );
+    }
+
+    #[test]
+    fn an_error_on_stderr_beats_the_stdout_footer() {
+        let mut s = Scratch::new("stderr-late");
+        s.out("compile started\nchecking artifacts\nDone: build finished\n");
+        s.err("error[E0308]: mismatched types\n");
+        assert_ne!(s.read(), State::Passed);
+    }
+
+    #[test]
+    fn two_invocations_in_one_file_do_not_share_the_first_verdict() {
+        let mut s = Scratch::new("two-runs");
+        s.out("run A\n1 passed in 0.10s\n");
+        s.read();
+        s.run.state = s.run.verdict_from_log(); // what the monitor does when the log goes quiet
+        assert_eq!(s.run.state, State::Passed);
+        s.out("run B\n1 failed in 0.10s\n");
+        assert_ne!(s.read(), State::Passed);
+    }
+
+    #[test]
+    fn a_copied_exit_line_does_not_end_a_run() {
+        let run = fed(&[
+            "loading an older transcript",
+            "[check] exit 0 from the previous build",
+            "current tests still running",
+        ]);
+        assert_eq!(run.state, State::Running);
+    }
+
+    #[test]
+    fn a_field_name_is_not_a_powershell_error() {
+        let run = fed(&[
+            "rendering diagnostic documentation",
+            "Field name: FullyQualifiedErrorId",
+            "1 passed in 0.10s",
+        ]);
+        assert_eq!(run.state, State::Running);
+        assert!(!run.saw_failure);
+        assert!(fed(&["    + FullyQualifiedErrorId : PathNotFound,Get-Item"]).saw_failure);
+    }
+
+    #[test]
+    fn a_banner_does_not_excuse_a_real_failure_before_done() {
+        assert_ne!(
+            fed(&["=== Building ===", "BUILD FAILED", "Done: build finished"]).state,
+            State::Passed
+        );
+        // A step that finished after the words shows they were only output.
+        assert_eq!(
+            fed(&[
+                "[time] compile: 0:01",
+                "npm ERR! expected, on purpose",
+                "[time] tests: 0:02",
+                "Done: ok"
+            ])
+            .state,
+            State::Passed
+        );
+    }
+
+    #[test]
+    fn a_count_in_prose_is_not_a_result() {
+        let run = fed(&[
+            "starting test environment",
+            "environment aborted before collection",
+            "Previous run: 28 passed in 1.20s",
+        ]);
+        assert_eq!(run.verdict_from_log(), State::Ended);
+    }
+
+    #[test]
+    fn one_passed_test_of_twelve_is_not_a_pass() {
+        let run = fed(&[
+            "collected 12 items",
+            "tests/test_a.py::test_one PASSED [  8%]",
+            "1 passed in 0.10s",
+        ]);
+        assert_eq!(run.verdict_from_log(), State::Ended);
+        let all = fed(&[
+            "collected 4 items / 1 deselected / 3 selected",
+            "3 passed, 1 deselected in 0.10s",
+        ]);
+        assert_eq!(all.verdict_from_log(), State::Passed);
+    }
+
+    #[test]
+    fn a_failed_summary_survives_fifty_later_ones() {
+        let mut lines = vec!["1 failed in 0.01s".to_string()];
+        lines.extend((0..60).map(|i| format!("1 passed in 0.{i:02}s")));
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(fed(&lines).verdict_from_log(), State::Stopped);
+    }
+
+    #[test]
+    fn failure_marks_after_a_timing_line_still_count() {
+        let run = fed(&[
+            "[time] tests: 0:12",
+            "running integration suite",
+            "..F. [100%]",
+            "Done: build finished",
+        ]);
+        assert_ne!(run.state, State::Passed);
+    }
+
+    #[test]
+    fn a_heading_does_not_make_a_test_log_a_build() {
+        let run = fed(&[
+            "=== tests ===",
+            "tests/test_a.py::test_ok PASSED [100%]",
+            "1 passed in 0.10s",
+        ]);
+        assert!(!run.timed());
+        assert_eq!(run.verdict_from_log(), State::Passed);
+    }
+
+    #[test]
+    fn a_finished_unittest_run_is_a_pass() {
+        let ok = fed(&[
+            "----------------------------------------------------------------------",
+            "Ran 1 test in 0.001s",
+            "",
+            "OK",
+        ]);
+        assert_eq!(ok.verdict_from_log(), State::Passed);
+        let bad = fed(&["Ran 2 tests in 0.001s", "FAILED (failures=1)"]);
+        assert_eq!(bad.verdict_from_log(), State::Stopped);
+        assert_eq!(
+            fed(&["Ran 1 test in 0.001s"]).verdict_from_log(),
+            State::Ended
+        );
+        assert_eq!(
+            fed(&["Ran 2 tests in 0.001s", "OK (skipped=2)"]).verdict_from_log(),
+            State::Ended
+        );
+    }
+
+    #[test]
+    fn colour_and_progress_frames_do_not_hide_an_error() {
+        let run = fed(&[
+            "compiling",
+            "\u{1b}[31merror[E0308]: mismatched types\u{1b}[0m",
+            "1 passed in 0.10s",
+        ]);
+        assert_eq!(run.verdict_from_log(), State::Stopped);
+        let mut s = Scratch::new("cr");
+        s.out("building module\r\nprogress 80%\rBUILD FAILED\r\n1 passed in 0.10s\r\n");
+        s.read();
+        assert_eq!(s.run.verdict_from_log(), State::Stopped);
+    }
+
+    #[test]
+    fn a_wide_banner_is_still_a_summary() {
+        let wide = format!("{0} 1 passed in 0.10s {0}", "=".repeat(205));
+        let run = fed(&[
+            "collected 1 item",
+            "tests/test_a.py::test_ok PASSED [100%]",
+            &wide,
+        ]);
+        assert_eq!(run.verdict_from_log(), State::Passed);
+    }
+
+    #[test]
+    fn a_line_that_was_dropped_for_size_never_proves_a_clean_end() {
+        let mut s = Scratch::new("long");
+        s.out("starting first stage\n1 passed in 0.10s\n");
+        s.out(&format!("error[E0308]: {}", "x".repeat(1_000_001)));
+        s.read();
+        assert_eq!(s.run.verdict_from_log(), State::Ended);
+    }
+
+    #[test]
+    fn a_wide_log_cut_inside_a_character_keeps_its_alignment() {
+        let path = std::env::temp_dir().join(format!("spine-wide-{}.log", std::process::id()));
+        let mut units: Vec<u16> = vec![0xFEFF];
+        units.extend("mail queue\r\n".encode_utf16());
+        units.push(u16::from(b'F'));
+        units.extend(std::iter::repeat_n(u16::from(b'x'), 500_000));
+        units.push(u16::from(b'M'));
+        let mut bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+        bytes.pop(); // the writer has put down only the first byte of the "M"
+        std::fs::write(&path, &bytes).unwrap();
+        let mut tail = Tail::new(path.clone());
+        assert_eq!(tail.read(), vec!["mail queue".to_string()]);
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let rest: Vec<u8> = std::iter::once(0u8)
+            .chain("AILED packet\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        f.write_all(&rest).unwrap();
+        let more = tail.read();
+        assert!(more.iter().all(|l| !l.starts_with("FAILED")), "{more:?}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_log_started_over_does_not_inherit_the_old_failure() {
+        let mut s = Scratch::new("restart");
+        s.out("old run compiling several components\nerror[E0308]: mismatched types\n");
+        s.read();
+        s.put("build.log", "1 passed in 0.10s\n", false);
+        s.read();
+        assert_eq!(s.run.verdict_from_log(), State::Passed);
+    }
+
+    #[test]
+    fn an_old_error_file_is_not_this_runs() {
+        let mut s = Scratch::new("stale-err");
+        s.err("FAILED tests/test_old.py::test_a\n");
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(s.dir.join("build.err"))
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        s.run = Run::new(&s.dir.join("build.log"), Some(text::now()));
+        s.out("collected 1 item\n1 passed in 0.10s\n");
+        s.read();
+        assert_eq!(s.run.verdict_from_log(), State::Passed);
+    }
+
+    #[test]
+    fn live_growth_is_never_aged_by_an_old_file_time() {
+        let mut s = Scratch::new("growth");
+        s.out("preparation\n");
+        s.read();
+        s.out("starting tests\n1 passed in 0.10s\n");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(240);
+        std::fs::File::options()
+            .write(true)
+            .open(s.dir.join("build.log"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        s.at = text::now();
+        s.read();
+        assert!(
+            s.run.last_output >= s.at - 1.0,
+            "{} vs {}",
+            s.run.last_output,
+            s.at
+        );
+    }
+
+    #[test]
+    fn a_big_backlog_is_not_judged_before_it_is_read() {
+        let mut s = Scratch::new("backlog");
+        let pad = "p".repeat(3_999_981);
+        s.out(&format!(
+            "{pad}\n1 passed in 0.10s\nerror[E0308]: mismatched types\n"
+        ));
+        s.read();
+        assert!(s.run.unread(), "bytes are still waiting");
+        s.read();
+        assert!(!s.run.unread());
+    }
+
+    #[test]
+    fn a_line_of_data_is_not_a_set_of_failed_tests() {
+        let run = fed(&["printing 16-bit mask", "FFFF", "1 passed in 0.10s"]);
+        assert_eq!(run.verdict_from_log(), State::Passed);
+        assert!(fed(&["..F. [100%]"]).tests_failed() > 0);
+    }
+
+    #[test]
+    fn two_sessions_in_one_log_need_two_results() {
+        let run = fed(&[
+            "==== test session starts ====",
+            "==== test session starts ====",
+            "test_a.py::test_a PASSED [ 20%]",
+            "==== 1 passed in 0.10s ====",
+        ]);
+        assert_eq!(run.verdict_from_log(), State::Ended);
+    }
+
+    #[test]
+    fn the_wrappers_own_header_is_not_the_commands_output() {
+        let run = fed(&[
+            "[check] run: build: error TS1234",
+            "[check] pid 5",
+            "[check] title build: error TS1234",
+            "[check] receipt",
+        ]);
+        assert!(!run.saw_failure);
+        let run = fed(&["[check] receipt", "error TS1234: real"]);
+        assert!(run.saw_failure);
+    }
+
+    #[test]
+    fn real_passing_logs_still_pass() {
+        let pytest_v = [
+            "==== test session starts ====",
+            "platform win32 -- Python 3.11",
+            "collected 3 items",
+            "tests/a.py::one PASSED [ 33%]",
+            "tests/a.py::two PASSED [ 66%]",
+            "tests/a.py::three PASSED [100%]",
+            "",
+            "==== 3 passed in 0.50s ====",
+        ];
+        assert_eq!(fed(&pytest_v).verdict_from_log(), State::Passed);
+        assert_eq!(
+            fed(&[".. [100%]", "2 passed in 0.01s"]).verdict_from_log(),
+            State::Passed
+        );
+        assert_eq!(
+            fed(&[
+                "running 5 tests",
+                "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+            ])
+            .verdict_from_log(),
+            State::Passed
+        );
+        assert_eq!(
+            fed(&[
+                "[time] compile: 0:05",
+                "[time] tests: 0:08",
+                "[time] package: 0:03",
+                "Done: build finished"
+            ])
+            .state,
+            State::Passed
+        );
+        assert_eq!(
+            fed(&[
+                "=== Building ===",
+                "[time] compile: 0:05",
+                "Compiling x v1.0.0",
+                "warning: unused import",
+                "Done: build finished"
+            ])
+            .state,
+            State::Passed
+        );
+        assert_eq!(
+            fed(&[
+                "collecting ... collected 4 items",
+                "...F [100%]",
+                "==== 3 passed, 1 failed in 0.10s ===="
+            ])
+            .verdict_from_log(),
+            State::Stopped
+        );
+        assert_eq!(
+            fed(&[
+                "collected 3 items",
+                "...  [100%]",
+                "==== 2 passed, 1 skipped, 2 warnings in 0.10s ===="
+            ])
+            .verdict_from_log(),
+            State::Passed
+        );
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -233,6 +676,25 @@ pub struct Tail {
     partial: Vec<u8>,
     /// The file starts with a UTF-16 mark: Some(true) for big endian.
     wide: Option<bool>,
+    /// The file was replaced by a shorter one since the last look: what follows is a new run.
+    pub restarted: bool,
+    /// A line too long to keep was dropped: nothing after it can prove the output ended clean.
+    pub lost: bool,
+    /// Still inside the end of a line that was dropped.
+    skipping: bool,
+}
+
+/// A progress bar redraws its line with a bare carriage return: each redraw is a line of its own.
+fn frames(text: String) -> Vec<String> {
+    if text.contains('\r') {
+        text.split('\r').map(str::to_string).collect()
+    } else {
+        vec![text]
+    }
+}
+
+fn powershell_error(line: &str) -> bool {
+    re!(POWERSHELL_ERROR).is_match(line) && !line.contains("NativeCommandError")
 }
 
 fn decode(raw: &[u8]) -> String {
@@ -249,7 +711,20 @@ impl Tail {
             offset: 0,
             partial: Vec::new(),
             wide: None,
+            restarted: false,
+            lost: false,
+            skipping: false,
         }
+    }
+
+    /// Bytes that are in the file and not read yet.
+    pub fn unread(&self) -> bool {
+        std::fs::metadata(&self.path).is_ok_and(|m| m.len() > self.offset)
+    }
+
+    /// What is in the file now belongs to someone else: only what is written from here on counts.
+    fn skip_to_end(&mut self) {
+        self.offset = std::fs::metadata(&self.path).map_or(0, |m| m.len());
     }
 
     fn read(&mut self) -> Vec<String> {
@@ -259,6 +734,10 @@ impl Tail {
         if size < self.offset {
             self.offset = 0;
             self.partial.clear();
+            self.wide = None;
+            self.lost = false;
+            self.skipping = false;
+            self.restarted = true;
         }
         if size == self.offset {
             return vec![];
@@ -279,11 +758,21 @@ impl Tail {
         let Some(big) = self.wide else {
             let mut lines: Vec<&[u8]> = data.split(|&b| b == b'\n').collect();
             self.partial = lines.pop().unwrap_or_default().to_vec();
+            if self.skipping {
+                if lines.is_empty() {
+                    self.partial.clear(); // still the end of the dropped line
+                } else {
+                    lines.remove(0);
+                    self.skipping = false;
+                }
+            }
             // A "line" with no end in sight (a binary file, a runaway progress bar) must not grow for ever.
             if self.partial.len() > 1_000_000 {
                 self.partial.clear();
+                self.lost = true;
+                self.skipping = true;
             }
-            return lines.into_iter().map(decode).collect();
+            return lines.into_iter().flat_map(|l| frames(decode(l))).collect();
         };
         // Two bytes to a unit: split after the last whole line break and keep the rest for next time.
         let unit = |p: &[u8]| {
@@ -298,18 +787,28 @@ impl Tail {
             .rposition(|p| unit(p) == 10)
             .map_or(0, |i| (i + 1) * 2);
         self.partial = data.split_off(end);
-        if self.partial.len() > 1_000_000 {
-            self.partial.truncate(self.partial.len() % 2);
-        }
         let units: Vec<u16> = data.chunks_exact(2).map(unit).collect();
         let text = String::from_utf16_lossy(&units);
-        text.split_terminator('\n')
+        let mut lines: Vec<String> = text
+            .split_terminator('\n')
             .map(|l| {
                 l.trim_start_matches('\u{feff}')
                     .trim_end_matches('\r')
                     .to_string()
             })
-            .collect()
+            .collect();
+        if self.skipping && !lines.is_empty() {
+            lines.remove(0);
+            self.skipping = false;
+        }
+        // Too long to keep: drop it, but keep the one stray byte of a half-written character, so the rest lines up.
+        if self.partial.len() > 1_000_000 || (self.skipping && self.partial.len() > 1) {
+            let stray = self.partial.len() % 2;
+            self.partial = self.partial.split_off(self.partial.len() - stray);
+            self.lost = true;
+            self.skipping = true;
+        }
+        lines.into_iter().flat_map(frames).collect()
     }
 
     /// The unfinished last line, when the writer has said it is done.
@@ -404,12 +903,28 @@ pub struct Run {
     saw_failure: bool,
     /// Why a pass is not proven.
     doubt: String,
+    /// A pass was taken back by output that came later: the monitor must report it again.
+    pub revoked: bool,
+    /// The wrapper's own lines at the top are over: whatever follows is the command's.
+    header_done: bool,
+    /// The newest meaningful line was a whole test result.
+    last_summary: bool,
+    /// Another tool's failure words were printed in a build with steps, and no step has finished since.
+    possible_open: bool,
+    /// A unittest `Ran N tests` line waiting for its OK: (tests, seconds).
+    unit_ran: Option<(usize, String)>,
+    /// pytest sessions that said they started and have not said they ended.
+    sessions_open: usize,
+    /// When the log last grew, by a clock that cannot jump.
+    last_growth: Option<std::time::Instant>,
 }
 
 impl Run {
     pub fn new(path: &Path, created: Option<f64>) -> Run {
         // Windows separators, however the path was written down.
+        #[cfg(windows)]
         let path = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+        #[cfg(windows)]
         let path = path.as_path();
         let created = created
             .or_else(|| {
@@ -480,7 +995,54 @@ impl Run {
             wrapper: 0,
             saw_failure: false,
             doubt: String::new(),
+            revoked: false,
+            header_done: false,
+            last_summary: false,
+            possible_open: false,
+            unit_ran: None,
+            sessions_open: 0,
+            last_growth: None,
         }
+    }
+
+    /// The build prints step times: a heading alone does not make a log one.
+    pub fn timed(&self) -> bool {
+        !self.times.is_empty()
+    }
+
+    /// Bytes are waiting in either file: no verdict may be given until they are read.
+    pub fn unread(&self) -> bool {
+        self.out.unread() || self.err.unread()
+    }
+
+    /// Seconds without a new byte, by a clock that cannot jump; the wall clock only before the first look.
+    pub fn silence(&self, wall: f64) -> f64 {
+        match self.last_growth {
+            Some(at) => at.elapsed().as_secs_f64(),
+            None => wall - self.last_output,
+        }
+    }
+
+    /// For tests and replays: the log has been quiet this long, by every clock.
+    pub fn pretend_quiet(&mut self, seconds: f64) {
+        self.last_output = text::now() - seconds;
+        self.last_growth = None;
+    }
+
+    /// The file was replaced by a shorter one: this is a new run, with the same settings.
+    fn start_over(&mut self, now: f64) {
+        let mut fresh = Run::new(&self.path, Some(now));
+        fresh.out = std::mem::replace(&mut self.out, Tail::new(PathBuf::new()));
+        fresh.err = std::mem::replace(&mut self.err, Tail::new(PathBuf::new()));
+        fresh.extra = std::mem::take(&mut self.extra);
+        fresh.plan = std::mem::take(&mut self.plan);
+        fresh.project = self.project.take();
+        fresh.junit_file = self.junit_file.take();
+        fresh.pending = std::mem::take(&mut self.pending);
+        fresh.backlog = false;
+        fresh.last_output = now;
+        fresh.reopened = true;
+        *self = fresh;
     }
 
     pub fn time(&self, name: &str) -> Option<f64> {
@@ -495,9 +1057,24 @@ impl Run {
     }
 
     pub fn read(&mut self, h: &History, now: f64) -> bool {
-        let before = (self.out.offset, self.err.offset);
+        let mut before = (self.out.offset, self.err.offset);
+        // An error file left from an older run beside a new log is not this run's.
+        if self.backlog && !self.receipted && self.err.offset == 0 {
+            let old = std::fs::metadata(&self.err.path)
+                .ok()
+                .and_then(|m| text::epoch_of(m.modified()))
+                .is_some_and(|written| written + 2.0 < self.created);
+            if old {
+                self.err.skip_to_end();
+                before.1 = self.err.offset;
+            }
+        }
         let err = self.err.read();
         let out = self.out.read();
+        if std::mem::take(&mut self.out.restarted) | std::mem::take(&mut self.err.restarted) {
+            self.start_over(now);
+            before = (0, 0);
+        }
         // More output after the monitor gave up on it: it never ended.  Set before the lines are fed, so that a
         // last line among them still ends it.
         // A log that shrank was started over: that is not the old run speaking.
@@ -508,6 +1085,7 @@ impl Run {
         // Any growth is the run speaking, a progress line with no end of line included.
         if grew && !self.backlog {
             self.last_output = now;
+            self.last_growth = Some(std::time::Instant::now());
         }
         if self.gave_up && grew {
             self.gave_up = false;
@@ -538,8 +1116,17 @@ impl Run {
         }
         let partial_changed = self.read_partial(h);
         let any = !out.is_empty() || !err.is_empty();
-        if any || partial_changed {
-            self.last_output = stamp;
+        if (any || partial_changed) && !self.backlog {
+            self.last_output = now;
+        }
+        // A pass is only as good as what came after it: output that contradicts it takes it back.
+        if !self.receipted && self.state == State::Passed && self.reports_failure() {
+            self.state = State::Unsure;
+            self.doubt = "A failure was reported after this run was marked passed.".into();
+            self.revoked = true;
+            let (why, next) = self.diagnose();
+            let lines = self.key_lines();
+            self.problem("stopped", "error", &why, &next, lines);
         }
         if self.receipted && self.state == State::Running && self.settle(h, now) {
             self.backlog = false;
@@ -661,6 +1248,7 @@ impl Run {
         if text.is_empty() || text.starts_with("[check]") {
             return;
         }
+        self.last_summary = false;
         self.last_line = cut(text, 200).to_string();
         if let Some(c) = re!(r"^(?:collecting[ .]*)?collected (\d+) items?").captures(text) {
             self.expected = c[1].parse().unwrap_or(0);
@@ -705,46 +1293,64 @@ impl Run {
         }
     }
 
-    pub fn feed(&mut self, h: &History, line: &str, is_error: bool, now: f64) {
-        if line == "[check] receipt" && !is_error {
+    /// One of the wrapper's own lines at the top of its log.
+    fn header(&mut self, line: &str, now: f64) {
+        if line == "[check] receipt" {
             self.receipted = true;
-            return;
-        }
-        if let Some(pid) = line.strip_prefix("[check] pid ") {
+            self.header_done = true;
+        } else if let Some(pid) = line.strip_prefix("[check] pid ") {
             if self.wrapper == 0 {
                 self.wrapper = pid.trim().parse().unwrap_or(0);
             }
-            return;
-        }
-        // Only words no passing run prints.  PowerShell 5.1 wraps any stderr line in a NativeCommandError.
-        // Another tool's words in a build with steps may be a test printing them on purpose.
-        self.saw_failure |= (re!(FAILURE).is_match(line) && !self.merely_possible(line))
-            || line.starts_with("FAIL  ")
-            || self.own_pattern(line)
-            || (line.contains("FullyQualifiedErrorId") && !line.contains("NativeCommandError"));
-        if let Some(id) = line.strip_prefix("[check] session ") {
+        } else if let Some(id) = line.strip_prefix("[check] session ") {
             if self.session.is_empty() {
                 self.session = cut(id.trim(), 80).to_string();
             }
-            return;
-        }
-        if let Some(words) = line.strip_prefix("[check] title ") {
+        } else if let Some(words) = line.strip_prefix("[check] title ") {
             self.title = Some(cut(words.trim(), 60).to_string());
-            return;
-        }
-        self.activity(line);
-        if let Some(name) = line.strip_prefix("[check] run: ") {
+        } else if let Some(name) = line.strip_prefix("[check] run: ") {
             self.task = Some(cut(name.trim(), 60).replace('|', "/"));
             self.kind = "task";
             self.stage_start = (!self.backlog).then_some(now);
-            return;
         }
+    }
+
+    pub fn feed(&mut self, h: &History, raw: &str, is_error: bool, now: f64) {
+        let plain = re!(ANSI).replace_all(raw, "");
+        let line: &str = &plain;
+        // The top of a wrapped log is the wrapper's own: its words, a run's name included, are not the command's output.
+        if !self.header_done && !is_error {
+            if line.starts_with("[check] ") {
+                self.header(line, now);
+                return;
+            }
+            if !line.trim().is_empty() {
+                self.header_done = true;
+            }
+        }
+        // Only words no passing run prints.  PowerShell 5.1 wraps any stderr line in a NativeCommandError.
+        // Another tool's words in a build with steps may be a test printing them on purpose.
+        let wrapper_line = line.starts_with("[check] ");
+        if !wrapper_line {
+            let possible = re!(FAILURE).is_match(line) && self.merely_possible(line);
+            self.possible_open |= possible;
+            self.saw_failure |= (re!(FAILURE).is_match(line) && !possible)
+                || self.own_pattern(line)
+                || powershell_error(line);
+        }
+        self.activity(line);
         let dots = if is_error {
             None
         } else {
             re!(r"^([.FsxXE]+)(?:\s+\[\s*(\d+)%\])?\s*$").captures(line)
         };
-        if let Some(d) = dots.filter(|d| d[1].len() > 3 || d.get(2).is_some()) {
+        // A bare line of letters is only a progress line when it has a percentage or some dots among it.
+        if let Some(d) =
+            dots.filter(|d| d.get(2).is_some() || (d[1].len() > 3 && d[1].contains('.')))
+        {
+            if d[1].contains(['F', 'E']) {
+                self.saw_failure = true;
+            }
             if self.time("tests").is_none() {
                 let chunk = &d[1];
                 let marks: Vec<usize> = chunk.match_indices(['F', 'E']).map(|(i, _)| i).collect();
@@ -789,6 +1395,7 @@ impl Run {
         }
         if let Some(m) = re!(r"^\[time\] (.+?): (\d+):(\d+)").captures(line) {
             self.is_build = true;
+            self.possible_open = false;
             let seconds =
                 m[2].parse::<f64>().unwrap_or(0.0) * 60.0 + m[3].parse::<f64>().unwrap_or(0.0);
             self.set_time(&m[1], seconds);
@@ -802,14 +1409,45 @@ impl Run {
         if re!(r"^=== .+ ===").is_match(line) {
             self.is_build = true;
         }
+        let trimmed = line.trim();
+        if re!(r"^=+ test session starts =+$").is_match(trimmed) {
+            self.sessions_open += 1;
+        }
         if re!(r"^(?:PASS|FAIL)  ").is_match(line) {
             self.smoke += 1;
         }
-        if re!(r"\d+ (passed|failed)\b.* in [\d.]+s|^(?:=+ )?(?:\d+ [a-z]+, )*\d+ errors?(?:, \d+ [a-z]+)* in [\d.]+s|^test result: ").is_match(line) {
+        let mut summary = None;
+        if re!(SUMMARY).is_match(trimmed) {
+            summary = Some(trimmed.trim_matches(['=', ' ']).to_string());
+            if trimmed.starts_with('=') {
+                self.sessions_open = self.sessions_open.saturating_sub(1);
+            }
+        } else if let Some(m) = re!(r"^Ran (\d+) tests? in ([\d.]+)s").captures(trimmed) {
+            self.unit_ran = Some((m[1].parse().unwrap_or(0), m[2].to_string()));
+        } else if let Some((tests, seconds)) = self.unit_ran.clone() {
+            if trimmed == "OK" || trimmed.starts_with("OK (") {
+                self.unit_ran = None;
+                let skipped = re!(r"skipped=(\d+)")
+                    .captures(trimmed)
+                    .and_then(|c| c[1].parse::<usize>().ok())
+                    .unwrap_or(0);
+                if tests > skipped {
+                    summary = Some(format!("{} passed in {seconds}s", tests - skipped));
+                }
+            } else if !trimmed.is_empty() {
+                self.unit_ran = None; // FAILED (...) is a failure by its own words
+            }
+        }
+        if let Some(text) = summary {
+            // A failed result is remembered for good, whatever is later pushed out of the list.
+            if re!(r"\b[1-9]\d* (failed|errors?)\b|FAILED").is_match(&text) {
+                self.saw_failure = true;
+            }
             if self.summary.len() >= 50 {
                 self.summary.remove(0);
             }
-            self.summary.push(line.trim_matches(['=', ' ']).to_string());
+            self.summary.push(text);
+            self.last_summary = true;
         }
         if let Some(m) = re!(r"^SKIPPED \[\d+\] (.+)").captures(line) {
             if self.skipped.len() < 40 {
@@ -822,11 +1460,20 @@ impl Run {
         if line.starts_with("E  ") && self.asserts.len() < 20 {
             self.asserts.push(cut(line, 300).to_string());
         }
-        if line.starts_with("Done: ") {
-            self.finish(State::Passed, now);
+        if let Some(words) = line.strip_prefix("Done: ") {
+            // "Done: FAILED" is an answer, and not a good one.
+            if re!(r"(?i)^(fail(ed|ure|s)?|error|cancell?ed|abort(ed)?)\b").is_match(words) {
+                self.saw_failure = true;
+                self.finish(State::Stopped, now);
+                let (why, next) = self.diagnose();
+                let lines = self.key_lines();
+                self.problem("stopped", "error", &why, &next, lines);
+            } else {
+                self.finish(State::Passed, now);
+            }
         }
-        // Written by check.py when its command ends.
-        if let Some(m) = re!(r"^\[check\] exit (-?\d+)").captures(line) {
+        // Written by check.py when its command ends, alone on its line.
+        if let Some(m) = re!(r"^\[check\] exit (-?\d+)\s*$").captures(line) {
             if let Some(task) = self.task.clone() {
                 let ended = if self.backlog { self.last_output } else { now };
                 self.set_time(&task, (ended - self.created).max(0.0));
@@ -852,7 +1499,11 @@ impl Run {
         }
         let stream = usize::from(is_error);
         let kept = cut(line, 300).to_string();
-        if re!(ERROR).is_match(line) || re!(GENERIC).is_match(line) || self.own_pattern(line) {
+        if re!(ERROR).is_match(line)
+            || re!(GENERIC).is_match(line)
+            || self.own_pattern(line)
+            || powershell_error(line)
+        {
             if self.errors.len() < 60 {
                 self.errors.push(kept.clone());
             }
@@ -890,13 +1541,16 @@ impl Run {
             if state == State::Passed && self.reports_failure() {
                 self.state = State::Unsure;
                 self.doubt = "The log says done, but tests failed in it.".into();
+            } else if state == State::Passed && self.possible_open {
+                self.state = State::Unsure;
+                self.doubt = "A failure message was printed and no step finished after it.".into();
             }
             self.ended = Some(if self.backlog { self.last_output } else { now });
         }
     }
 
     fn report(&mut self, line: &str, now: f64) {
-        if re!(STOPS).is_match(line) && !line.contains("NativeCommandError") {
+        if powershell_error(line) {
             self.finish(State::Stopped, now);
             let (why, next) = self.diagnose();
             let lines = self.key_lines();
@@ -997,15 +1651,26 @@ impl Run {
         // A line still being written may be the start of anything, so it is never a clean end.
         let clean_end = self.out.partial.is_empty()
             && self.err.partial.is_empty()
+            && !self.out.lost
+            && !self.err.lost
+            && self.sessions_open == 0
+            && self.last_summary
             && self.summary.last().is_some_and(|s| {
-                re!(r"\b[1-9]\d* passed\b").is_match(s)
-                    && self.last_line.trim_matches(['=', ' ']) == s.as_str()
+                re!(r"\b[1-9]\d* passed\b").is_match(s) && self.accounted(s) >= self.expected
             });
         match (bad, clean_end) {
             (true, _) => State::Stopped,
             (_, true) => State::Passed,
             _ => State::Ended,
         }
+    }
+
+    /// How many tests a result line accounts for, passed or not, skipped or left out.
+    fn accounted(&self, summary: &str) -> usize {
+        re!(r"(\d+) (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
+            .captures_iter(summary)
+            .filter_map(|c| c[1].parse::<usize>().ok())
+            .sum()
     }
 
     /// A failed test, another tool's failure, or a result line that counts failures or errors.

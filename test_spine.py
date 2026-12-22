@@ -201,6 +201,107 @@ class Doubt(unittest.TestCase):
         self.assertEqual(self.verdict(listed, "pytest --collect-only"), "")
 
 
+HEAD = "==== test session starts ====\n"
+# Output of real tools that passed.  None of it may ever be called doubtful, whatever else changes.
+GOOD_LOGS = [
+    ("pytest -v", HEAD + "platform win32 -- Python 3.11\ncollected 3 items\n\ntests/test_a.py::test_one PASSED [ 33%]\n"
+     "tests/test_a.py::test_two PASSED [ 66%]\ntests/test_a.py::test_three PASSED [100%]\n\n==== 3 passed in 0.50s ====\n", ""),
+    ("pytest -q", ".. [100%]\n2 passed in 0.01s\n", ""),
+    ("pytest -q", "..s [100%]\n2 passed, 1 skipped in 0.10s\n", ""),
+    ("pytest -n 2", HEAD + "2 workers [6 items]\n......  [100%]\n==== 6 passed, 2 warnings in 1.00s ====\n", ""),
+    ("pytest", HEAD + "collected 4 items / 1 deselected / 3 selected\n...  [100%]\n==== 3 passed, 1 deselected in 0.10s ====\n", ""),
+    ("pytest", HEAD + "collected 2 items\n.x [100%]\n==== 1 passed, 1 xfailed in 0.10s ====\n", ""),
+    ("python -m unittest", "", "...\n----------------------------------------------------------------------\nRan 3 tests in 0.002s\n\nOK\n"),
+    ("python -m unittest", "", "..s\n----------------------------------------------------------------------\nRan 3 tests in 0.002s\n\nOK (skipped=1)\n"),
+    ("cargo test", "running 5 tests\ntest a ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+     "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n", "   Compiling x v1\n    Finished `test` profile\n"),
+    ("cargo test", "running 3 tests\n...\ntest result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n", ""),
+    ("cargo test one", "running 1 test\ntest one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n", ""),
+    ("pytest a && pytest b", "2 passed in 0.1s\n1 passed in 0.1s\n", ""),
+    ("python -m unittest a && python -m unittest b", "", "Ran 1 test in 0.1s\n\nOK\n" * 2),
+    ("python build.py", "[time] compile: 0:01\nTests: 0 failed, 3 passed, 3 total\nDone: build finished\n", ""),
+    ("python tool.py", "all fine\n", "warning: unused variable\n"),
+    ("pytest -q", "== 1 passed in 0.20s ==\n", ""),
+]
+
+# Findings of the outside reviews that let a failed or empty run pass: each must now be doubted.
+DOUBTED = {
+    "R2-02 skipped-only second suite": ("pytest -q a && pytest -q b", "1 passed in 0.01s\n1 skipped in 0.01s\n", ""),
+    "R2-03 count with no verdict": ("python -m unittest", "", "Ran 1 test in 0.03s\n"),
+    "R2-04 more skips than tests": ("python -m unittest", "", "Ran 1 test in 0.03s\n\nOK (skipped=2)\n"),
+    "R2-06 other runner closes pytest progress": ("python ci.py", ".. [ 40%]\nRan 1 test in 0.001s\n\nOK\n", ""),
+    "R2-06 rust closes pytest progress": ("python ci.py", ".. [ 40%]\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored\n", ""),
+    "R2-08 skip-only progress": ("python ci.py", "s [ 50%]\n", ""),
+    "R2-09 rust accounts for too few": ("cargo test", "running 5 tests\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", ""),
+    "R2-10 rust footer alone": ("cargo test", "test result: ok. 0 passed; 0 failed; 0 ignored\n", ""),
+    "R2-10 footer ok with failures": ("cargo test", "running 1 test\ntest result: ok. 1 passed; 1 failed; 0 ignored\n", ""),
+    "R2-11 upper-case exe": ("PYTEST.EXE -q", "", ""),
+    "R2-11 py.test": ("py.test -q", "", ""),
+    "R2-11 absolute path": ('"C:\\Program Files\\Python\\Scripts\\pytest.exe" -q', "", ""),
+    "R2-12 help text inside a path": ('pytest -q --basetemp "C:\\temp\\a --help b"', "", ""),
+    "R2-18 utf-16 child error": ("python ci.py", "", ""),
+    "R2-19 npm error": ("python ci.py", "npm error code 7\n", ""),
+    "R2-20 playwright skipped": ("node cli.js test", "Running 1 test using 1 worker\n  -  1 skip.spec.js:1:49 > never runs\n  1 skipped\n", ""),
+    "R2-24b coloured error": ("python ci.py", "\x1b[31merror[E0308]: mismatched types\x1b[0m\n", ""),
+    "R3-15 bare CR frame": ("python ci.py", "progress 80%\rBUILD FAILED\n", ""),
+    "P40 failure in progress": ("python ci.py", "..F [ 60%]\n1 passed in 0.01s\n", ""),
+    "P39 FAILED line": ("pytest -q", ".. [100%]\n2 passed in 0.22s\n", "FAILED tests/test_x.py::test_y - mismatch\n"),
+    "jest finds nothing": ("npx jest --passWithNoTests x", "No tests found, exiting with code 0\n", ""),
+    "mocha zero passing": ("mocha empty.js", "  0 passing (0ms)\n", ""),
+    "ctest finds nothing": ("ctest --no-tests=ignore", "No tests were found!!!\n", ""),
+    "nextest zero run": ("cargo nextest run", "     Summary [   0.1s] 0 tests run: 0 passed, 1 skipped\n", ""),
+}
+
+# Words that look like trouble but are not: these must stay quiet.
+CALM = {
+    "R2-13 version in quotes": ('cmd.exe /d /c "python -m pytest --version"', "pytest 8.0.0\n", ""),
+    "R2-14 runner name as data": ('python ok.py "v&pytest"', "ok\n", ""),
+    "R2-14 cargo package called test": ("cargo build --package test", "Finished\n", ""),
+    "R2-16 zero failures in text": ("python ok.py", "Tests: 0 failed, 12 passed\n", ""),
+    "R2-16 zero failed in a summary": ("pytest -q", "2 passed, 0 failed in 0.23s\n", ""),
+    "R2-07 summary on the other stream": ("pytest -q", ".. [100%]\n", "2 passed in 0.23s\n"),
+}
+
+
+class ReviewedCases(unittest.TestCase):
+    def verdict(self, command, out, err, utf16=False):
+        log = Path(tempfile.mkdtemp(), "run.log")
+        header = b"[check] run: x\n[check] pid 1\n[check] title T\n[check] receipt\n"
+        log.write_bytes(header + (out.encode("utf-16") if utf16 else out.encode()))
+        log.with_suffix(".err").write_bytes(err.encode())
+        return check.doubt(log, command)
+
+    def test_real_passing_logs_stay_passing(self):
+        for command, out, err in GOOD_LOGS:
+            self.assertEqual(self.verdict(command, out, err), "", f"{command}: {out!r} {err!r}")
+
+    def test_every_reviewed_false_pass_is_doubted(self):
+        for name, (command, out, err) in DOUBTED.items():
+            wide = name.startswith("R2-18")
+            if wide:
+                out = "error TS2345: problem\n"
+            self.assertTrue(self.verdict(command, out, err, utf16=wide), name)
+
+    def test_looks_like_trouble_but_is_not(self):
+        for name, (command, out, err) in CALM.items():
+            self.assertEqual(self.verdict(command, out, err), "", name)
+
+    def test_the_run_label_is_not_the_commands_output(self):
+        log = Path(tempfile.mkdtemp(), "run.log")
+        log.write_text("[check] run: build: error TS1234\n[check] pid 1\n[check] title build: error TS1234\n[check] receipt\nok\n", "utf-8")
+        log.with_suffix(".err").write_text("", "utf-8")
+        self.assertEqual(check.doubt(log, "python ok.py"), "")
+        log.write_text("[check] run: x\n[check] receipt\nerror TS1234: real\n", "utf-8")
+        self.assertTrue(check.doubt(log, "python ok.py"))
+
+    def test_the_failure_words_are_the_same_list_the_monitor_uses(self):
+        rust = Path(__file__).with_name("src").joinpath("run.rs").read_text("utf-8")
+        for name in ("FAILURE", "POWERSHELL_ERROR"):
+            found = re.search(rf'const {name}: &str = r"([^\n]*)";', rust)
+            self.assertIsNotNone(found, name)
+            self.assertEqual(found[1], getattr(check, name).pattern, name)
+
+
 class Resume(unittest.TestCase):
     def test_no_git_is_not_a_crash(self):
         old = os.environ.get("PATH", "")
