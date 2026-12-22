@@ -25,6 +25,21 @@ OLD = Path(sys.argv[2] if len(sys.argv) > 2 else NEW).resolve()
 # stopped (0.8.0 and later), and the installer always starts the new one itself, so only an older connector is ever
 # left to start it.  Then the stop marker is cleared after each stop, as the installer's start does.
 SAME = OLD.read_bytes() == NEW.read_bytes()
+
+
+def version_of(path):
+    """(major, minor) of a program, from its --version."""
+    try:
+        text = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=30).stdout
+        major, minor = text.strip().split(".")[:2]
+        return int(major), int(minor)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return (0, 0)
+
+
+# A connector of 0.8.0 or later leaves a Spine that was stopped on purpose stopped, like this version's; only an older
+# one starts it again by itself.  So against 0.8.0 and later the stop marker is cleared, as the installer's start does.
+KEEPS_STOPPED = SAME or version_of(OLD) >= (0, 8)
 PORT = "8792"
 work = Path(tempfile.mkdtemp(prefix="spine-update-"))
 app = work / "app"
@@ -82,7 +97,7 @@ def answers(mcp, number):
 def update(round_):
     """The installer's steps, in its order."""
     check(stop(), f"update {round_}: the old monitor stopped")
-    if SAME:
+    if KEEPS_STOPPED:
         (work / "data" / "stopped").unlink(missing_ok=True)
     for old in app.glob("spine.exe*.old"):
         try:
