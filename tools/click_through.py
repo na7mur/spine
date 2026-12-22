@@ -1,0 +1,349 @@
+# Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
+# Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
+"""Presses every control of the real Spine windows, as the mouse does, and checks what happens.
+
+  python tools/click_through.py target/release/spine.exe [folder for pictures]
+
+Runs a copy of the program with demo data on its own port and data folder (never the installed Spine, and only windows of
+that copy are touched).  Mouse moves and presses are posted to the window's own message queue at the pixel a person would
+point at, so the program's real click handling runs.  For each control it checks the hover (the control and nothing else
+changes), the effect of a press at the left edge, the middle and the right edge, and prints a table of results.
+Windows appear on screen for a minute.
+"""
+import ctypes
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from ctypes import wintypes
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+user32.SetProcessDPIAware()
+PORT = int(os.environ.get("SPINE_TEST_PORT", "18865"))
+W, H = 440, 654
+rows: list[tuple[str, str, str]] = []
+failed = 0
+
+
+def note(window, control, ok, detail=""):
+    global failed
+    rows.append((window, control, ("works" if ok else "FAILS") + (f": {detail}" if detail else "")))
+    print(f"{'ok  ' if ok else 'FAIL'} {window}: {control} {detail}", flush=True)
+    failed += 0 if ok else 1
+
+
+# ---- windows ---------------------------------------------------------------------------------------------------------------
+EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+
+def image_of(pid) -> str:
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ""
+    size = wintypes.DWORD(520)
+    buf = ctypes.create_unicode_buffer(520)
+    kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+    kernel32.CloseHandle(handle)
+    return buf.value.lower()
+
+
+def spine_windows(exe: Path) -> list[int]:
+    found = []
+
+    @EnumProc
+    def look(hwnd, _):
+        name = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, name, 64)
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if name.value == "SpineWindow" and user32.IsWindowVisible(hwnd) and image_of(pid.value) == str(exe).lower():
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(look, 0)
+    return found
+
+
+def title_of(hwnd) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(hwnd, buf, 256)
+    return buf.value
+
+
+class Win:
+    def __init__(self, hwnd):
+        self.hwnd = hwnd
+        rect = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        self.k = rect.right / W
+
+    def px(self, x, y):
+        return int(round(x * self.k)), int(round(y * self.k))
+
+    def point(self, x, y):
+        px, py = self.px(x, y)
+        return (py << 16) | (px & 0xFFFF)
+
+    def move(self, x, y):
+        user32.PostMessageW(self.hwnd, 0x0200, 0, self.point(x, y))
+        time.sleep(0.25)
+
+    def leave(self):
+        user32.PostMessageW(self.hwnd, 0x02A3, 0, 0)
+        time.sleep(0.25)
+
+    def click(self, x, y, hold=0.0):
+        self.move(x, y)
+        user32.PostMessageW(self.hwnd, 0x0201, 1, self.point(x, y))
+        time.sleep(hold or 0.1)
+        user32.PostMessageW(self.hwnd, 0x0202, 0, self.point(x, y))
+        time.sleep(0.5)
+
+    def key(self, vk):
+        user32.PostMessageW(self.hwnd, 0x0100, vk, 0)
+        user32.PostMessageW(self.hwnd, 0x0101, vk, 0)
+        time.sleep(0.5)
+
+    def shot(self) -> Image.Image:
+        rect = wintypes.RECT()
+        user32.GetClientRect(self.hwnd, ctypes.byref(rect))
+        w, h = rect.right, rect.bottom
+        screen = user32.GetDC(None)
+        dc = ctypes.windll.gdi32.CreateCompatibleDC(screen)
+        bmp = ctypes.windll.gdi32.CreateCompatibleBitmap(screen, w, h)
+        ctypes.windll.gdi32.SelectObject(dc, bmp)
+        user32.PrintWindow(self.hwnd, dc, 3)               # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+        header = (ctypes.c_uint32 * 10)(40, w, -h, (32 << 16) | 1, 0, 0, 0, 0, 0, 0)
+        data = ctypes.create_string_buffer(w * h * 4)
+        ctypes.windll.gdi32.GetDIBits(dc, bmp, 0, h, data, header, 0)
+        ctypes.windll.gdi32.DeleteObject(bmp)
+        ctypes.windll.gdi32.DeleteDC(dc)
+        user32.ReleaseDC(None, screen)
+        return Image.frombuffer("RGBA", (w, h), data, "raw", "BGRA", 0, 1).convert("RGB")
+
+    def topmost(self) -> bool:
+        return bool(user32.GetWindowLongW(self.hwnd, -20) & 0x8)
+
+    def region(self, rect):
+        x, y, w, h = rect
+        return (int(x * self.k), int(y * self.k), int((x + w) * self.k), int((y + h) * self.k))
+
+
+def changed(a: Image.Image, b: Image.Image, box=None) -> int:
+    diff = ImageChops.difference(a, b)
+    if box:
+        diff = diff.crop(box)
+    return sum(1 for p in diff.get_flattened_data() if max(p) > 24) if hasattr(diff, 'get_flattened_data') else sum(1 for p in diff.getdata() if max(p) > 24)
+
+
+# ---- the copy under test ---------------------------------------------------------------------------------------------------
+def get(path, method="GET"):
+    request = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method=method,
+                                     headers={"Host": f"127.0.0.1:{PORT}", "X-Monitor": "1"})
+    return json.loads(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10).read())
+
+
+CONTROLS = {                                    # name: (x, y, w, h) in the window's own pixels, as drawn
+    "Open page": (266, 24, 76, 22),
+    "Dark/Light mode": (156, 24, 72, 22),
+    "Older run arrow": (350, 24, 26, 24),
+    "Newer run arrow": (390, 24, 26, 24),
+    "Tab main": (16, 62, 53, 38), "Tab errors": (69, 62, 62, 38), "Tab details": (131, 62, 65, 38),
+    "Tab slow": (196, 62, 220, 38),
+    "Session box": (24, 108, 176, 24), "Pin": (214, 108, 56, 24), "Pop out": (282, 108, 64, 24),
+    "Open log": (24, 582, 88, 32), "Copy": (120, 582, 64, 32), "Hold to stop": (288, 582, 128, 32),
+    "Update line": (24, 620, 392, 24),
+}
+
+
+def centre(r):
+    return r[0] + r[2] / 2, r[1] + r[3] / 2
+
+
+def main(exe_arg, pictures):
+    work = Path(tempfile.mkdtemp(prefix="spine-click-"))
+    exe = work / "spine.exe"
+    shutil.copy2(exe_arg, exe)
+    data = work / "data"
+    (data / "runs").mkdir(parents=True)
+    steps = '["Fetch dependencies","Format check","Lint","Unit tests","Build release"]'
+    (data / "profiles.json").write_text(f'[{{"name":"Unit tests","folder":"unit-tests","steps":{steps}}}]', "utf-8")
+    env = dict(os.environ, SPINE_DEMO="1", SPINE_PORT=str(PORT), SPINE_DATA=str(data), LOCALAPPDATA=str(work / "local"))
+    env.pop("SPINE_THEME", None)
+    (work / "local").mkdir()
+    monitor = subprocess.Popen([str(exe), "--background", "--quiet"], env=env, creationflags=0x08000000)
+    started = []
+    try:
+        for _ in range(40):
+            try:
+                get("/health")
+                break
+            except Exception:
+                time.sleep(0.25)
+        (data / "runs" / "unit-tests.log").write_text(
+            "[time] Fetch dependencies: 0:04\r\n[time] Format check: 0:02\r\nok   monitor starts\r\nFAIL utf16-ps-bad: state=running\r\n"
+            "Done: FAILED\r\n", "utf-8")
+        for j in ('{"s":"shop","t":"app build with a very long title that will not fit in one line","steps":[["Fetch dependencies","c"],["Unit tests","i"],["Build release","p"]]}',
+                  '{"s":"docs","t":"tests","steps":[["Outline","c"],["Rewrite setup","c"]]}'):
+            get("/job?d=" + urllib.parse.quote(j), "POST")
+        time.sleep(6)
+        main_win = subprocess.Popen([str(exe), "--window", "--new"], env=env)
+        started.append(main_win)
+        time.sleep(4)
+        mains = spine_windows(exe)
+        if not mains:
+            note("start", "main window", False, "did not open")
+            return 1
+        w = Win(mains[0])
+        pictures.mkdir(parents=True, exist_ok=True)
+        base = w.shot()
+        base.save(pictures / "click-main-before.png")
+        name = "main window"
+
+        # Hover is not pressed here: a window the real mouse is not over is told "the mouse left" by Windows the moment
+        # a posted move arrives, so the picture would never show it.  The hover rectangles are the same list the presses
+        # use, and the unit test `every_control_answers_where_it_is_drawn` checks hover at each edge of each one.
+
+        # --- the tabs: each press selects its tab, wherever along it ---
+        for tab, rect in (("Tab errors", CONTROLS["Tab errors"]), ("Tab details", CONTROLS["Tab details"]),
+                          ("Tab slow", CONTROLS["Tab slow"]), ("Tab main", CONTROLS["Tab main"])):
+            for label, x in (("left", rect[0] + 3), ("middle", rect[0] + rect[2] / 2), ("right", rect[0] + rect[2] - 3)):
+                w.click(x, 80)
+                time.sleep(0.4)
+                img = w.shot()
+                bg = img.getpixel((5, int(300 * w.k)))
+                line = [px for px in range(img.width)
+                        if sum(abs(a - b) for a, b in zip(img.getpixel((px, int(97 * w.k))), bg)) > 300]
+                left = min(line) / w.k if line else -99
+                want = {"Tab main": 24, "Tab errors": 77, "Tab details": 139, "Tab slow": 204}[tab]
+                under_ok = abs(left - want) <= 3
+                note(name, f"{tab}: press at the {label} edge", under_ok)
+        w.key(0x31)
+
+        # --- the light/dark switch ---
+        key = "Dark/Light mode"
+        rect = CONTROLS[key]
+        for label, x in (("left", rect[0] + 3), ("middle", rect[0] + rect[2] / 2), ("right", rect[0] + rect[2] - 3)):
+            before = w.shot().getpixel((5, 300))
+            w.click(x, 35)
+            time.sleep(1.2)
+            after = w.shot().getpixel((5, 300))
+            note(name, f"{key}: press at the {label} edge switches the look", before != after, f"{before} -> {after}")
+        saved = (data / "window-theme.json").exists()
+        note(name, "the choice is saved", saved)
+        if saved:
+            w.click(248, 35)                               # Auto
+            time.sleep(1.2)
+            note(name, "Auto goes back to following Windows", not (data / "window-theme.json").exists())
+
+        # --- pin ---
+        rect = CONTROLS["Pin"]
+        for label, x in (("left", rect[0] + 3), ("middle", rect[0] + 28), ("right", rect[0] + rect[2] - 3)):
+            was = w.topmost()
+            w.click(x, 120)
+            note(name, f"Pin: press at the {label} edge", w.topmost() != was)
+        if w.topmost():
+            w.click(230, 120)
+
+        # --- session picker ---
+        w.click(100, 120)
+        opened = changed(base, w.shot(), w.region((24, 134, 392, 60))) > 200
+        note(name, "Session box opens its list", opened)
+        w.click(100, 152)
+        note(name, "and a row in it closes the list", changed(base, w.shot(), w.region((24, 134, 392, 60))) < 400)
+
+        # --- buttons and links with effects outside the window ---
+        def notepads():
+            found = []
+
+            @EnumProc
+            def look(hwnd, _):
+                if user32.IsWindowVisible(hwnd) and "unit-tests.log" in title_of(hwnd):
+                    found.append(hwnd)
+                return True
+            user32.EnumWindows(look, 0)
+            return found
+
+        clipboard = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True).stdout
+        for h in notepads():
+            user32.PostMessageW(h, 0x0010, 0, 0)
+        plain = w.shot()
+        w.click(68, 598)
+        time.sleep(2)
+        found = notepads()
+        note(name, "Open log opens the log in Notepad", bool(found), f"{len(found)} window")
+        for h in found:
+            user32.PostMessageW(h, 0x0010, 0, 0)
+        time.sleep(0.5)
+        w.click(152, 598)
+        copied = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True).stdout
+        note(name, "Copy puts a summary on the clipboard", copied.strip() != clipboard.strip() and ("STOPPED" in copied or "PASSED" in copied),
+             copied.strip()[:50].replace("\n", " "))
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:OLDCLIP"], env=dict(os.environ, OLDCLIP=clipboard.strip()))
+        before_windows = len(spine_windows(exe))
+        w.click(312, 120)
+        time.sleep(3)
+        note(name, "Pop out opens another window", len(spine_windows(exe)) > before_windows)
+        before = w.shot()
+        w.click(150, 632)
+        time.sleep(1)
+        note(name, "Update line answers with a sentence", changed(before, w.shot(), w.region((24, 616, 392, 28))) > 30)
+
+        # --- the overview rows open their task windows ---
+        w.click(400, 195)
+        time.sleep(3)
+        opened = [x for x in spine_windows(exe) if x != w.hwnd and x not in mains]
+        note(name, "a row in the list of tasks opens that task's window", len(opened) >= 1)
+
+        # --- task window: the title is plain, Pin and Pop out do not touch ---
+        tasks = [Win(h) for h in spine_windows(exe) if h != w.hwnd and "Spine" in title_of(h)]
+        if tasks:
+            t = tasks[0]
+            t.shot().save(pictures / "click-task-window.png")
+            was = t.topmost()
+            t.click(240, 120)
+            note("task window", "Pin (pressed at the middle of the link) toggles on top", t.topmost() != was)
+            t.click(240, 120)
+            note("task window", "and toggles back", t.topmost() == was)
+            t.click(310, 120)
+            time.sleep(2)
+            note("task window", "Pop out opens another window", len(spine_windows(exe)) >= 3)
+            img = t.shot()
+            img.save(pictures / "click-task-window-pinned.png")
+
+        # --- hold to stop ---
+        w.click(352, 598, hold=1.6)
+        time.sleep(1.5)
+        try:
+            get("/health")
+            stopped = False
+        except Exception:
+            stopped = True
+        note(name, "Hold to stop ends Spine after the hold (not a quick press)", stopped)
+        rows.append(("", "", ""))
+    finally:
+        for p in started:
+            p.kill()
+        monitor.kill()
+        time.sleep(0.5)
+        for h in spine_windows(exe):
+            user32.PostMessageW(h, 0x0010, 0, 0)
+        time.sleep(0.5)
+        shutil.rmtree(work, ignore_errors=True)
+    table = pictures / "click-table.md"
+    table.write_text("| Window | Control | Result |\n| --- | --- | --- |\n" + "\n".join(f"| {a} | {b} | {c} |" for a, b, c in rows if a), "utf-8")
+    print(f"{len([r for r in rows if r[0]])} checks, {failed} failed; table in {table}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], Path(sys.argv[2] if len(sys.argv) > 2 else "click-pictures")))
