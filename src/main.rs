@@ -582,6 +582,32 @@ fn update_loop(shared: &Shared) {
             .creation_flags(0x0800_0000);
         if !silent {
             command.arg("-CheckOnly");
+        } else {
+            // Downloading takes minutes: a build may have started by then.  Fetch first, look again, then install.
+            command.arg("-DownloadOnly");
+        }
+        if silent {
+            let fetched = command.output().ok().is_some_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l.trim().ends_with("is downloaded and checked."))
+            });
+            if fetched {
+                if shared.lock().busy() {
+                    wait = 600; // the installer stays where it is; the next look finds it ready
+                    continue;
+                }
+                let mut install = Command::new("powershell");
+                install
+                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                    .arg(&script)
+                    .args(["-Current", env!("CARGO_PKG_VERSION")])
+                    .env_remove("PSModulePath")
+                    .creation_flags(0x0800_0000);
+                let _ = install.output();
+            }
+            wait = 4 * 3600;
+            continue;
         }
         if let Ok(done) = command.output() {
             let said = String::from_utf8_lossy(&done.stdout);
