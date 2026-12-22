@@ -520,6 +520,26 @@ class Damaged(unittest.TestCase):
         self.assertEqual(len(list(check.DATA.glob("checkpoints.bad-*.json"))), 3)
 
 
+class BigLogs(unittest.TestCase):                                                                  # W8
+    def test_a_big_log_is_read_a_line_at_a_time_and_a_long_test_name_is_cut(self):
+        import tracemalloc
+        log = Path(tempfile.mkdtemp(), "run.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("[time] build: 0:03\n")
+            for n in range(150_000):
+                f.write(f"{'x' * 120} line {n}\n")              # about 20 MB of output
+            f.write("FAILED tests/test_a.py::" + "n" * 300_000 + " - boom\n[time] tests: 0:04\n")
+        log.with_suffix(".err").write_text("test tests::inner ... FAILED\n", "utf-8")
+        tracemalloc.start()
+        steps, failed = check.reached(log)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertEqual(steps, ["build", "tests"])
+        self.assertEqual(len(failed), 2)
+        self.assertTrue(all(len(name) <= 300 for name in failed), [len(n) for n in failed])
+        self.assertLess(peak, 5_000_000, f"read {peak:,} bytes at once")
+
+
 class CannotWrite(unittest.TestCase):
     """The harsh check of 0.8.1: Spine's own trouble must never decide whether the user's command runs, or how it ended."""
 
