@@ -294,7 +294,7 @@ begin
   if Step = usPostUninstall then
     RemoveProgram;
   if (Step = usPostUninstall) and not UninstallSilent then
-    if MsgBox('Also delete your Spine run history, logs and settings?' + #13#10 + #13#10 + 'Choose No to keep them for next time.',
+    if MsgBox('Also delete your Spine run history, logs and settings?' + #13#10 + #13#10 + 'Choose No to keep them for next time. Either way, Spine forgets which folders Claude may build in.',
               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{localappdata}\Spine'), True, True, True);
 end;
