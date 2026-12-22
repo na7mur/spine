@@ -71,10 +71,43 @@ def load(path: Path, empty):
         return empty
 
 
+def set_aside(path: Path):
+    """A file that cannot be understood is kept whole beside the new one (name.bad-TIME.json); the three newest stay."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target, n = path.with_name(f"{path.stem}.bad-{stamp}{path.suffix}"), 1
+    while target.exists():
+        target, n = path.with_name(f"{path.stem}.bad-{stamp}-{n}{path.suffix}"), n + 1
+    replace(path, target)
+    old = sorted(path.parent.glob(f"{path.stem}.bad-*{path.suffix}"), key=lambda p: (p.stat().st_mtime, p.name))
+    for extra in old[:-3]:
+        extra.unlink(missing_ok=True)
+
+
+def load_for_update(path: Path, empty):
+    """For a file that is about to be saved over.  Missing is fine (nothing learned yet).  Damaged is moved aside, not
+    destroyed.  Unreadable (another program has it open) raises OSError, so the caller leaves the file alone."""
+    try:
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        return empty
+    try:
+        found = json.loads(text)
+    except ValueError:
+        found = None
+    if isinstance(found, type(empty)):
+        return found
+    set_aside(path)
+    return empty
+
+
 def save(path: Path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     spare = path.with_name(path.name + f".{os.getpid()}.tmp")
-    spare.write_text(json.dumps(value, separators=(",", ":")), "utf-8")
+    # Flushed to the disk before it replaces the old file: a power cut must not leave an empty one.
+    with open(spare, "w", encoding="utf-8") as f:
+        f.write(json.dumps(value, separators=(",", ":")))
+        f.flush()
+        os.fsync(f.fileno())
     replace(spare, path)
 
 
@@ -93,7 +126,7 @@ def report(data: Path, run: str, key: str, log: Path, ms: int, code: int, verify
     folder = data / "slowness"
     text = read_bounded(log) + "\n" + read_bounded(log.with_suffix(".err"))
     found, crates = measures(text)
-    history = load(folder / "history.json", {})
+    history = load_for_update(folder / "history.json", {})
     priors = [r for r in history.get(key, []) if r.get("exit") == 0][-10:]
     out = {"v": 1, "run": run, "exit": code, "ms": ms, "n": len(priors), "status": "unknown", "baseline_ms": None,
            "crates": crates, "crates_usual": None, "top": [], "verify": None}
@@ -116,7 +149,7 @@ def report(data: Path, run: str, key: str, log: Path, ms: int, code: int, verify
     history[key] = (history.get(key, []) + [{"run": run, "ms": ms, "exit": code, "crates": crates,
                                              "m": {k: v[2] for k, v in found.items()}}])[-12:]
     save(folder / "history.json", dict(list(history.items())[-60:]))
-    names = load(folder / "names.json", {})
+    names = load_for_update(folder / "names.json", {})
     names.update({k: v[1] for k, v in found.items()})
     save(folder / "names.json", dict(list(names.items())[-2000:]))
     save(folder / f"{run}.json", out)
