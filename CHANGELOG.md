@@ -3,9 +3,14 @@
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
 ## 0.9.1
-**In short:** fixes from a harsh check of 0.8.1: your build always runs, other programs cannot lock Spine out, damaged history is kept, and passwords a build printed are hidden on Spine's local page.
+**In short:** clicking works everywhere it looks like it should, there is a light/dark switch, and fixes from a harsh check of 0.8.1: your build always runs, other programs cannot lock Spine out, damaged history is kept, and passwords a build printed are hidden on Spine's local page.
 
 What changed:
+- **Every button and link answers where it is drawn.** "Open page" only worked near the left arrow because the picture and the click area were two separate sets of numbers. One list now decides where each control is, for drawing, hover and presses, and a test presses the left edge, middle and right edge of every control at 100, 125 and 150 percent display scaling.
+- **No more fake dropdown.** A task's window shows its task's name as a plain title; only the main window has the session box, and that one opens its list. Pin and Pop out can no longer run into each other, and no label can overlap another or leave the window (a test draws every page in many states and fails if one does).
+- **The first error says something.** It shows the real error lines, wrapped, or what Spine concluded, or the last lines the command wrote, instead of "the lines below show it". The big bar on a failed run is partly filled, up to where it broke.
+- **One Slow page.** The "Slow report" button did what the Slow tab does, so it is gone, in the windows and on the web page (the tab is now on the web page too, with "Open as a file").
+- **Light or dark, your choice.** A link beside the title switches (T on the keyboard does too); "Auto" goes back to following Windows. It changes every window and the web page at once and is remembered across restarts and updates. With nothing chosen, Windows decides, as before. Windows high contrast always wins, and then the switch is hidden.
 - **Your build runs even if Spine cannot write its log** (full disk, locked folder, antivirus), and keeps its own exit code. A typo or missing program now says "Could not start: name: program not found" at once, instead of a Python error and a false "crashed" report.
 - **Slow connections cannot lock Spine out.** A request has one overall deadline, streams and waits are limited, and the last places are kept for the health check and Stop.
 - **A damaged or briefly locked history file is kept, not wiped.** Step times, slowness history and resume data that cannot be read are moved to a `.bad-TIME` copy (three kept) or left alone until they can be read. Files are flushed before they replace the old one.
@@ -13,8 +18,9 @@ What changed:
 - **Stop asks first.** When Claude stops a run Spine started, the run's wrapper gets Ctrl+Break and passes it on; a command that cleans up on it gets a few seconds to, and is then ended as before. A stopped run is never a pass.
 - **Windows come back where you left them**, on any monitor (the main window too), inside that monitor's usable area, and task windows on a small screen step aside instead of piling up.
 - **Updates:** a tag such as `v1.0.0-rc1` no longer stops updating, used installers are removed, a failed check says why in plain words (rate limit, no internet), and a build that starts during the download is respected. Old program copies left by an update are removed.
-- **Smaller fixes:** a plain `error:` line is no longer called a Rust error; a 150 MB log no longer needs hundreds of MB after the run; hundreds of runs in a row no longer pile up files, memory and CPU; vitest, dotnet, maven and go failure lines count when a command exits 0; a hand-edited watch list without a last line break still works; the uninstall question says that Claude's allowed folders are always forgotten.
-- **Not changed, on purpose:** a connected Claude can still follow any local `.log`, `.err` or `.out` file (now written down in SECURITY.md). Reading routes still need no token, because asking for one would break an older window, connector or `check.py` during an update. A guard that restarts Spine after a crash with nothing open is left for a later version.
+- **Uninstall** leaves the settings file alone unless it lists allowed folders, and its question says that Claude's allowed folders are always forgotten.
+- **Smaller fixes:** a plain `error:` line is no longer called a Rust error; a 150 MB log no longer needs hundreds of MB after the run; hundreds of runs in a row no longer pile up files, memory and CPU; vitest, dotnet, maven and go failure lines count when a command exits 0; a hand-edited watch list without a last line break still works.
+- **Not changed, on purpose:** a connected Claude can still follow any local `.log`, `.err` or `.out` file (now written down in SECURITY.md). Reading routes still need no token, because asking for one would break an older window, connector or `check.py` during an update. A guard that restarts Spine after a crash with nothing open is left for a later version: the window, `check.py` and Claude already restart it, and an always-on guard would have to coexist with updates and uninstalling.
 
 ## 0.9.0
 **In short:** Spine has a new, plainer look in its windows and web page, plus small fixes.

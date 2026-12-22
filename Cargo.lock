@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "spine"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "regex",
  "serde_json",
