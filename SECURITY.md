@@ -11,7 +11,11 @@ allowed from the command line (`spine.exe --allow`); neither the connector nor t
 list. By default only the named commands of a project's trusted `.spine.json` run; raw commands need a second,
 per-folder opt-in. Every request that starts or stops a run, or names or opens a window, needs a token kept in the user's own data
 folder. Every other request (reading, and Spine's own Stop) needs no token but still comes only from this PC, with the
-right host name and no web origin. A program on this PC running as another user cannot read the token. Please report anything that goes
+right host name and no web origin (and a browser must not say the request comes from another site). Anything on this PC
+can read those answers, including a program running as another Windows user; passwords, keys and tokens a build printed are
+hidden from them, paths and names are not.
+The reading tool `watch_log` follows any local `.log`, `.err` or `.out` file a connected Claude names, and its error
+lines come back (scrubbed). It is not limited to the folders you allowed for starting runs. A program on this PC running as another user cannot read the token. Please report anything that goes
 beyond this.
 
 The limit of this: the list and the trust file are ordinary files of your user, and the command line is yours. A program
