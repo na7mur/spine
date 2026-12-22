@@ -918,13 +918,20 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         # shutil.which finds npm.cmd and friends, which Windows will not start by their bare name.
         shell = isinstance(command, str)            # a command line from the project's own rules
         args = command if shell else [shutil.which(command[0]) or command[0], *command[1:]]
-        child = subprocess.Popen(args, shell=shell, cwd=folder, stdout=out, stderr=err,
-                                 creationflags=NO_WINDOW if by_spine else 0,
-                                 env=child_env(done))
-        held = kill_with_me(child) if by_spine else None
         print(f"watching: {log}", flush=True)
-        code = child.wait()
-        del held
+        try:
+            child = subprocess.Popen(args, shell=shell, cwd=folder, stdout=out, stderr=err,
+                                     creationflags=NO_WINDOW if by_spine else 0,
+                                     env=child_env(done))
+        except OSError as problem:                  # a typo, a missing program, a folder path Windows will not accept
+            said = f"Could not start: {could_not_start(command, problem)}"
+            out.write(f"{said}\n".encode())
+            print(said, flush=True)
+            code = 127
+        else:
+            held = kill_with_me(child) if by_spine else None
+            code = child.wait()
+            del held
     took = int((time.monotonic() - started) * 1000)
     # Written whole or not at all, after the child has ended, with how much each stream holds.
     shown = command if isinstance(command, str) else subprocess.list2cmdline(command)
