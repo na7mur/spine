@@ -456,6 +456,41 @@ class PlainTitle(unittest.TestCase):
         self.assertEqual(check.plain_title(root, ["a"], "Nightly"), "Nightly")
 
 
+class CannotWrite(unittest.TestCase):
+    """The harsh check of 0.8.1: Spine's own trouble must never decide whether the user's command runs, or how it ended."""
+
+    def setUp(self):
+        check.DATA = Path(tempfile.mkdtemp())
+        self.folder = tempfile.mkdtemp()
+
+    def test_a_log_that_cannot_be_made_still_runs_the_command_and_keeps_its_exit_code(self):          # W1
+        (check.DATA / "runs").write_text("a file where the folder should be", "utf-8")
+        code = check.run_watched(self.folder, [sys.executable, "-c", "open('ran.txt', 'w').close()"], "no log")
+        self.assertEqual(code, 0)
+        self.assertTrue(Path(self.folder, "ran.txt").exists())
+        failing = check.run_watched(self.folder, [sys.executable, "-c", "raise SystemExit(3)"], "no log either")
+        self.assertEqual(failing, 1)
+
+    def test_a_data_folder_that_cannot_exist_does_not_stop_the_command(self):                        # W1
+        blocked = Path(tempfile.mkdtemp(), "file")
+        blocked.write_text("x", "utf-8")
+        check.DATA = blocked / "data"                      # a folder under a file
+        code = check.run_watched(self.folder, [sys.executable, "-c", "open('ran.txt', 'w').close()"], "no data")
+        self.assertEqual(code, 0)
+        self.assertTrue(Path(self.folder, "ran.txt").exists())
+
+    def test_a_history_that_cannot_be_written_does_not_change_the_exit_code(self):                   # W1
+        real = slowness.save
+        def locked(*args, **kwargs):
+            raise PermissionError("locked")
+        slowness.save = locked
+        try:
+            self.assertEqual(check.run_watched(self.folder, [sys.executable, "-c", "print(1)"], "locked"), 0)
+            self.assertEqual(check.run_watched(self.folder, [sys.executable, "-c", "raise SystemExit(2)"], "locked"), 1)
+        finally:
+            slowness.save = real
+
+
 class Versions(unittest.TestCase):
     def test_every_file_names_the_same_version(self):
         root = Path(__file__).resolve().parent
