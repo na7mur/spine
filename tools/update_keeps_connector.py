@@ -21,6 +21,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NEW = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target" / "release" / "spine.exe").resolve()
 OLD = Path(sys.argv[2] if len(sys.argv) > 2 else NEW).resolve()
+# With no older program given, the connector is of this very version: it leaves a Spine that was stopped on purpose
+# stopped (0.8.0 and later), and the installer always starts the new one itself, so only an older connector is ever
+# left to start it.  Then the stop marker is cleared after each stop, as the installer's start does.
+SAME = OLD.read_bytes() == NEW.read_bytes()
 PORT = "8792"
 work = Path(tempfile.mkdtemp(prefix="spine-update-"))
 app = work / "app"
@@ -78,6 +82,8 @@ def answers(mcp, number):
 def update(round_):
     """The installer's steps, in its order."""
     check(stop(), f"update {round_}: the old monitor stopped")
+    if SAME:
+        (work / "data" / "stopped").unlink(missing_ok=True)
     for old in app.glob("spine.exe*.old"):
         try:
             old.unlink()

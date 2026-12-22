@@ -28,6 +28,8 @@ jobs:
           }
       - name: Test and build
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $env:RUSTFLAGS = "--remap-path-prefix=$PWD=. --remap-path-prefix=$env:USERPROFILE=~ -C link-arg=/PDBALTPATH:%_PDB% -C target-feature=+crt-static"
           cargo test --locked
@@ -42,7 +44,12 @@ jobs:
           python tools\no_false_pass.py
           if ($LASTEXITCODE) { exit 1 }
           # Nothing is released that would break an attached Claude connector on update.
-          python tools\update_keeps_connector.py
+          # The connector attached through the update is the one of the last release, as users have it.
+          New-Item -ItemType Directory target\old | Out-Null
+          gh release download v0.7.1 --repo na7mur/spine --pattern spine-windows.zip --dir target\old
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive target\old\spine-windows.zip target\old\unpacked
+          python tools\update_keeps_connector.py target\release\spine.exe target\old\unpacked\spine\spine.exe
           if ($LASTEXITCODE) { exit 1 }
       - name: Make the installer and the zip
         shell: pwsh
