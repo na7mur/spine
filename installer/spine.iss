@@ -1,6 +1,6 @@
 ; Spine. Copyright (c) 2026 Red CodeK, part of Spine. All rights reserved.
 ; Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
-#define Version "0.9.0"
+#define Version "0.9.1"
 #define Brand "Red CodeK"
 ; Preview build (ISCC /DPreview=1): another AppId and folder, a stand-in program, never stops or starts anything.
 ; Only for looking at the installer window.  The released installer is built without it.
