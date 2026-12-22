@@ -224,17 +224,17 @@ var
   Dark, Motion, Contrast: Boolean;
   PBg, PInk, PMute, PTrack: TColor;
   BarColors: array[0..4] of TColor;
+  Tracks, Fills: array[0..4] of TPanel;
   BarDone: array[0..4] of Integer;           // how much of each logo bar is filled, 0..100
   HeadImg: array[0..1] of TBitmapImage;
   HeadBuf: array[0..1] of TBitmap;           // drawn here first, then copied across in one go
-  MarkBuf, BarsBuf: TBitmap;
+  MarkBuf: TBitmap;
   HeadText: array[0..1] of String;
   HeadPx: array[0..1] of Integer;
   HeadFrame: array[0..1] of Integer;         // 0..FramesHead while it plays, -1 once it has landed
   HeadThr: array[0..31] of Integer;
   MarkImg: TBitmapImage;
   MarkFrame: Integer;
-  BarsImg: TBitmapImage;
   SubLabel: TNewStaticText;
   TimerId: LongWord;
   ReadyStarted, InstallStarted: Boolean;
@@ -412,49 +412,27 @@ begin
   MarkImg.Invalidate;
 end;
 
-procedure PaintBars;    // flat tracks, flat fills, and a leading edge of 16px that is dithered
-var
-  I, Y, X, W, FillW, Edge, CellX, CellY: Integer;
-  C: TCanvas;
+// The five bars are flat panels (each is a window of its own): growing one only paints the new part, so nothing is erased
+// and redrawn and nothing can blink.  While files are copied the edge is a clean solid line.
+function NewBarPanel(Parent: TWinControl; Left, Top, Width: Integer; Color: TColor): TPanel;
 begin
-  C := BarsBuf.Canvas;
-  C.Brush.Style := bsSolid;
-  C.Brush.Color := PBg;
-  C.FillRect(Rect(0, 0, BarsBuf.Width, BarsBuf.Height));
-  W := BarsBuf.Width;
+  Result := TPanel.Create(WizardForm);
+  Result.Parent := Parent;
+  Result.BevelOuter := bvNone;
+  Result.ParentBackground := False;
+  Result.StyleElements := [];
+  Result.Color := Color;
+  Result.SetBounds(Left, Top, Width, ScaleY(BarThick));
+end;
+
+procedure PaintBars(Fresh: Boolean);
+var
+  I, W: Integer;
+begin
+  W := Tracks[0].Width;
   for I := 0 to 4 do
-  begin
-    Y := I * ScaleY(BarThick + BarGap);
-    C.Brush.Color := PTrack;
-    C.FillRect(Rect(0, Y, W, Y + ScaleY(BarThick)));
-    FillW := W * BarDone[I] div 100;
-    Edge := ScaleX(16);
-    if (BarDone[I] >= 100) or (not Motion) then
-      Edge := 0;
-    C.Brush.Color := BarColors[I];
-    if FillW - Edge > 0 then
-      C.FillRect(Rect(0, Y, FillW - Edge, Y + ScaleY(BarThick)));
-    if (Edge > 0) and (FillW > 0) then
-    begin
-      CellX := FillW - Edge;
-      if CellX < 0 then
-        CellX := 0;
-      while CellX < FillW do
-      begin
-        CellY := Y;
-        while CellY < Y + ScaleY(BarThick) do
-        begin
-          // denser towards the solid side
-          if Bayer(CellX div 2, CellY div 2) < ((FillW - CellX) * -64 div Edge) + 64 then
-            C.FillRect(Rect(CellX, CellY, CellX + 2, CellY + 2));
-          CellY := CellY + 2;
-        end;
-        CellX := CellX + 2;
-      end;
-    end;
-  end;
-  BarsImg.Bitmap.Assign(BarsBuf);
-  BarsImg.Invalidate;
+    if Fills[I].Width <> W * BarDone[I] div 100 then
+      Fills[I].Width := W * BarDone[I] div 100;
 end;
 
 procedure StopTick;
@@ -561,7 +539,7 @@ end;
 
 procedure InitializeWizard;
 var
-  W, H: Integer;
+  I, W, H: Integer;
   Pg: TNewNotebookPage;
   Bottom: Integer;
 begin
@@ -626,10 +604,13 @@ begin
   WizardForm.StatusLabel.SetBounds(ScaleX(26), ScaleY(84), W - ScaleX(60), ScaleY(18));
   WizardForm.FileNameLabel.SetBounds(ScaleX(26), ScaleY(102), W - ScaleX(60), ScaleY(18));
   WizardForm.ProgressGauge.Visible := False;
-  BarsImg := NewImage(Pg, ScaleX(26), ScaleY(140), W - ScaleX(60), 5 * ScaleY(BarThick) + 4 * ScaleY(BarGap));
-  BarsBuf := NewBuf(W - ScaleX(60), 5 * ScaleY(BarThick) + 4 * ScaleY(BarGap));
+  for I := 0 to 4 do
+  begin
+    Tracks[I] := NewBarPanel(Pg, ScaleX(26), ScaleY(140) + I * ScaleY(BarThick + BarGap), W - ScaleX(60), PTrack);
+    Fills[I] := NewBarPanel(Pg, ScaleX(26), ScaleY(140) + I * ScaleY(BarThick + BarGap), 0, BarColors[I]);
+    Fills[I].BringToFront;
+  end;
   PaintHead(1, -1);
-  PaintBars;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -676,7 +657,7 @@ begin
       Part := 100;
     BarDone[I] := Part;
   end;
-  PaintBars;
+  PaintBars(False);
   if (CurProgress >= MaxProgress) and (HeadText[1] <> 'installed') then
     StartHead(1, 'installed');
 end;
