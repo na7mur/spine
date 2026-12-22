@@ -60,17 +60,26 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-/// Where the person last left a task window, kept for the next ones.
-fn remember_spot(data: &std::path::Path, (x, y): (i32, i32)) {
+/// Where the person last left a task window, kept for the next ones; the main window keeps its own place.  The
+/// numbers are on the whole desktop, so a window left on a second monitor comes back to it.
+fn spot_file(task: bool) -> &'static str {
+    if task {
+        "window-spot.json"
+    } else {
+        "window-main-spot.json"
+    }
+}
+
+fn remember_spot(data: &std::path::Path, task: bool, (x, y): (i32, i32)) {
     let _ = std::fs::write(
-        data.join("window-spot.json"),
+        data.join(spot_file(task)),
         serde_json::json!({"x": x, "y": y}).to_string(),
     );
 }
 
-fn saved_spot(data: &std::path::Path) -> Option<(i32, i32)> {
+fn saved_spot(data: &std::path::Path, task: bool) -> Option<(i32, i32)> {
     let v: Value =
-        serde_json::from_str(&std::fs::read_to_string(data.join("window-spot.json")).ok()?).ok()?;
+        serde_json::from_str(&std::fs::read_to_string(data.join(spot_file(task))).ok()?).ok()?;
     Some((
         i32::try_from(v["x"].as_i64()?).ok()?,
         i32::try_from(v["y"].as_i64()?).ok()?,
@@ -1739,9 +1748,14 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
         }
         // The person finished moving the window: the next task windows open there.
         0x0232 => {
-            if let (Some(spot), Some(data)) = (gdi::corner(window), with_state(|s| s.data.clone()))
-            {
-                remember_spot(&data, spot);
+            if let (Some(spot), Some((data, task))) = (
+                gdi::corner(window),
+                with_state(|s| (s.data.clone(), s.task.is_some())),
+            ) {
+                // A minimised window reports a corner far off the screen: that is no place to come back to.
+                if spot.0 > -30_000 && spot.1 > -30_000 {
+                    remember_spot(&data, task, spot);
+                }
             }
         }
         0x0201 => {
@@ -1870,7 +1884,7 @@ pub fn run(data: PathBuf, another: bool, task: Option<(String, i32, Option<Strin
         ul_at: None,
         hold: None,
     });
-    let spot = place.and_then(|_| saved_spot(&data));
+    let spot = saved_spot(&data, place.is_some());
     std::thread::spawn(move || poll(data, task));
     let shape = gdi::Shape {
         class: "SpineWindow",
