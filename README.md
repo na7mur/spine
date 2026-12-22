@@ -6,6 +6,7 @@
 
 [![Download for Windows](https://img.shields.io/badge/Download_for_Windows-5B8CFF?style=for-the-badge)](https://github.com/na7mur/spine/releases/latest/download/Spine-Setup.exe)
 
+[![Website](https://img.shields.io/badge/website-spine--monitor.pages.dev-5B8CFF?style=flat-square)](https://spine-monitor.pages.dev/)
 [![Latest release](https://img.shields.io/github/v/release/na7mur/spine?style=flat-square&color=43C27A)](https://github.com/na7mur/spine/releases/latest)
 ![Windows](https://img.shields.io/badge/platform-Windows-5B8CFF?style=flat-square)
 ![All rights reserved](https://img.shields.io/badge/licence-all_rights_reserved-8A90A0?style=flat-square)
