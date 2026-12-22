@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -300,6 +301,126 @@ class ReviewedCases(unittest.TestCase):
             found = re.search(rf'const {name}: &str = r"([^\n]*)";', rust)
             self.assertIsNotNone(found, name)
             self.assertEqual(found[1], getattr(check, name).pattern, name)
+
+
+class Accuracy(unittest.TestCase):
+    """Resume, retry and planning must say what really is so (outside review R1-05, R1-15, R2-25..32)."""
+
+    def setUp(self):
+        check.DATA = Path(tempfile.mkdtemp())
+
+    def test_failed_names_are_real_ids(self):                                    # R2-25
+        log = Path(tempfile.mkdtemp(), "x.log")
+        log.write_text("FAILED tests/test_x.py::test_param[a b] - error\nFAILED (failures=1)\nFAILED tests/test_y.py::t\n", "utf-8")
+        self.assertEqual(check.reached(log)[1], ["tests/test_x.py::test_param[a b]", "tests/test_y.py::t"])
+
+    def test_a_failed_time_line_is_not_a_finished_step(self):                    # R2-26
+        log = Path(tempfile.mkdtemp(), "x.log")
+        log.write_text("[time] compile: 0:03 failed\n[time] tests: 0:04\n[time] pack: 0:0x\n", "utf-8")
+        self.assertEqual(check.reached(log)[0], ["tests"])
+
+    def test_narrow_only_a_known_runner(self):                                   # R2-27
+        failed = ["suite::case"]
+        self.assertEqual(check.narrowed("python pytest_helper.py", failed), "python pytest_helper.py")
+        self.assertEqual(check.narrowed("pytest -q && python report.py", failed), "pytest -q && python report.py")
+        self.assertEqual(check.narrowed("pytest -q", failed), "pytest -q --last-failed")
+        self.assertEqual(check.narrowed(["python", "-m", "pytest"], failed), ["python", "-m", "pytest", "--last-failed"])
+        self.assertEqual(check.narrowed("cargo test && python report.py", ["a::b"]), "cargo test && python report.py")
+        self.assertEqual(check.narrowed("cargo test", ["a::b"]), "cargo test -- a::b")
+
+    def test_an_edited_untracked_file_changes_the_tree(self):                    # R2-28
+        import subprocess
+        repo = tempfile.mkdtemp()
+        git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, check=True)
+        git("init", "-q")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-q", "-m", "x")
+        Path(repo, "file.txt").write_text("a")
+        before = check.tree_state(repo)
+        Path(repo, "file.txt").write_text("b")
+        after = check.tree_state(repo)
+        self.assertTrue(before and after)
+        self.assertNotEqual(before, after)
+
+    def test_affected_names_every_matching_test_file(self):                      # R2-29
+        import subprocess
+        repo = Path(tempfile.mkdtemp())
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, check=True)
+        git("init", "-q")
+        (repo / "cart.py").write_text("x = 1\n")
+        for n in range(6):
+            (repo / f"suite{n}").mkdir()
+            (repo / f"suite{n}" / "test_cart.py").write_text("def test_a(): pass\n")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+        (repo / "cart.py").write_text("x = 2\n")
+        todo = check.plan(str(repo))
+        self.assertEqual(todo["not_covered"], [])
+        self.assertEqual(todo["commands"][0].count("test_cart.py"), 6)
+
+    def test_wait_shows_a_run_that_did_not_pass(self):                           # R2-30
+        shown = []
+        real = (check.marks, check.ask, check.short, check.time.sleep)
+        calls = iter([(("", ""), set(), {}), (("", ""), set(), {"good": "passed", "bad": "unsure"})])
+        check.marks = lambda: next(calls)
+        check.ask = lambda path: ({"run": None, "incidents": []} if path == "/view" else {})
+        check.short = lambda view: shown.append(view) or ""
+        check.time.sleep = lambda s: None
+        asked = []
+        check.ask = lambda path: asked.append(path) or {"run": None, "incidents": []}
+        try:
+            code = check.wait(1)
+        finally:
+            check.marks, check.ask, check.short, check.time.sleep = real
+        self.assertEqual(code, 1)
+        self.assertIn("/view?run=bad", asked)
+
+    def test_the_same_label_for_a_different_command_keeps_the_failure(self):     # R2-31
+        folder = tempfile.mkdtemp()
+        check.run_watched(folder, [sys.executable, "-c", "raise SystemExit(3)"], "same")
+        check.run_watched(folder, [sys.executable, "-c", "print(1)"], "same")
+        found = [e for e in check.checkpoints().values() if e["name"] == "same" and e["exit"] != 0]
+        self.assertEqual(len(found), 1)
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check.resume(folder, "same", dry=True)
+        self.assertIn("raise SystemExit", out.getvalue())
+
+    def test_a_monitor_that_saw_the_run_end_badly_vetoes_the_pass(self):          # R2-32
+        folder = tempfile.mkdtemp()
+        real = check.from_monitor
+        try:
+            for state in ("ended", "stopped", "unsure"):
+                check.from_monitor = lambda name, state=state: {"state": state, "diagnosis": {"why": "x"}}
+                self.assertEqual(check.run_watched(folder, [sys.executable, "-c", "print(1)"], state), 2, state)
+            check.from_monitor = lambda name: {"state": "passed"}
+            self.assertEqual(check.run_watched(folder, [sys.executable, "-c", "print(1)"], "fine"), 0)
+        finally:
+            check.from_monitor = real
+
+    def test_two_runs_saving_together_keep_both_checkpoints(self):                 # R1-05
+        import subprocess
+        code = "import check, sys; check.save_checkpoint(sys.argv[1], {'exit': 1, 'name': sys.argv[1]})"
+        env = dict(os.environ, SPINE_DATA=str(check.DATA), PYTHONPATH=str(Path(__file__).resolve().parent))
+        procs = [subprocess.Popen([sys.executable, "-c", code, f"k{n}"], env=env) for n in range(10)]
+        for proc in procs:
+            proc.wait()
+        self.assertEqual(sorted(check.checkpoints()), sorted(f"k{n}" for n in range(10)))
+
+    def test_two_chat_exports_in_one_second_do_not_overwrite(self):                # R1-15
+        import export_chat
+        out = Path(tempfile.mkdtemp())
+        real = export_chat.find_chat, export_chat.read_chat, time.strftime
+        try:
+            export_chat.find_chat = lambda session: None
+            export_chat.time.strftime = lambda fmt: "20261217-120000"
+            for name in ("A", "B"):
+                export_chat.read_chat = lambda path, name=name: ([name], [])
+                export_chat.main(["--out", str(out)])
+        finally:
+            export_chat.find_chat, export_chat.read_chat, export_chat.time.strftime = real
+        self.assertEqual(sorted(p.read_text("utf-8").split()[-1] for p in out.glob("*.md")), ["A", "B"])
 
 
 class Resume(unittest.TestCase):
