@@ -26,6 +26,8 @@ python tools/slow_clients_test.py target/release/spine.exe
 step "slow clients"
 python tools/secrets_http_test.py target/release/spine.exe
 step "secrets hidden"
+python tools/update_script_test.py
+step "update script"
 mkdir -p out
 "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" //Q installer/spine.iss
 step "installer files"
