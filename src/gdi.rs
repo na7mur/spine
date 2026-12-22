@@ -131,6 +131,8 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn AdjustWindowRectEx(r: *mut RECT, style: u32, menu: i32, ex: u32) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, flags: u32) -> i32;
+    pub fn GetAsyncKeyState(key: i32) -> i16;
 }
 #[link(name = "gdi32")]
 extern "system" {
@@ -172,6 +174,19 @@ extern "system" {
     fn SetBkMode(dc: HANDLE, mode: i32) -> i32;
     fn SetTextAlign(dc: HANDLE, mode: u32) -> u32;
     fn TextOutW(dc: HANDLE, x: i32, y: i32, text: *const u16, len: i32) -> i32;
+    fn GetTextExtentPoint32W(dc: HANDLE, text: *const u16, len: i32, size: *mut [i32; 2]) -> i32;
+}
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(
+        key: isize,
+        sub: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        size: *mut u32,
+    ) -> i32;
 }
 #[link(name = "gdiplus")]
 extern "system" {
@@ -190,6 +205,9 @@ extern "system" {
     fn GdipDeletePen(pen: HANDLE) -> i32;
     fn GdipDrawPath(g: HANDLE, pen: HANDLE, path: HANDLE) -> i32;
     fn GdipDrawLine(g: HANDLE, pen: HANDLE, x1: f32, y1: f32, x2: f32, y2: f32) -> i32;
+    fn GdipFillRectangle(g: HANDLE, brush: HANDLE, x: f32, y: f32, w: f32, h: f32) -> i32;
+    fn GdipDrawEllipse(g: HANDLE, pen: HANDLE, x: f32, y: f32, w: f32, h: f32) -> i32;
+    fn GdipAddPathLine(path: HANDLE, x1: f32, y1: f32, x2: f32, y2: f32) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -212,16 +230,109 @@ extern "system" {
     fn DwmSetWindowAttribute(w: HANDLE, attribute: u32, value: *const c_void, size: u32) -> i32;
 }
 
-pub const BG: u32 = 0x0F1115;
-pub const CARD: u32 = 0x181B22;
-pub const LINE: u32 = 0x2A2F3A;
-pub const TEXT: u32 = 0xE8EAF0;
-pub const DIM: u32 = 0x8B93A7;
-pub const TRACK: u32 = 0x21252F;
-pub const BLUE: u32 = 0x5B8CFF;
-pub const GREEN: u32 = 0x43C27A;
-pub const AMBER: u32 = 0xF0B64A;
-pub const RED: u32 = 0xFF5D6C;
+/// Every colour Spine's window uses, as 0xRRGGBB.  The look lives here and in `face_name` below: change them and the
+/// whole window follows.  Dark and light follow the Windows app setting.
+pub struct Palette {
+    pub bg: u32,
+    pub ink: u32,
+    pub mute: u32,
+    pub rule: u32,
+    pub track: u32,
+    /// The soft panel behind output and errors.
+    pub code: u32,
+    pub blue: u32,
+    pub green: u32,
+    pub amber: u32,
+    pub red: u32,
+    pub dark: bool,
+}
+
+const DARK: Palette = Palette {
+    bg: 0x1A1918,
+    ink: 0xF5F4EF,
+    mute: 0xB0AEA3,
+    rule: 0x393836,
+    track: 0x33312E,
+    code: 0x252422,
+    blue: 0x8FB0FF,
+    green: 0x6FD79A,
+    amber: 0xE8B44F,
+    red: 0xFF8A80,
+    dark: true,
+};
+
+const LIGHT: Palette = Palette {
+    bg: 0xFFFFFF,
+    ink: 0x000000,
+    mute: 0x595959,
+    rule: 0xE4E4E4,
+    track: 0xE9E9E9,
+    code: 0xF1F1F1,
+    blue: 0x1F4FD6,
+    green: 0x16703E,
+    amber: 0x85570A,
+    red: 0xB42323,
+    dark: false,
+};
+
+static THEME: std::sync::OnceLock<&'static Palette> = std::sync::OnceLock::new();
+static MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The colours in use: the Windows app theme, read once.
+pub fn pal() -> &'static Palette {
+    THEME.get_or_init(|| if light_theme() { &LIGHT } else { &DARK })
+}
+
+fn light_theme() -> bool {
+    // SPINE_THEME=light or dark picks one for screenshots and tests; otherwise the Windows setting decides.
+    match std::env::var("SPINE_THEME").as_deref() {
+        Ok("light") => return true,
+        Ok("dark") => return false,
+        _ => {}
+    }
+    let (sub, name) = (
+        wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+        wide("AppsUseLightTheme"),
+    );
+    let (mut value, mut size) = (0u32, 4u32);
+    // SAFETY: live, terminated names and a 4-byte DWORD out-parameter; HKEY_CURRENT_USER, REG_DWORD only.
+    let status = unsafe {
+        RegGetValueW(
+            0x8000_0001u32 as i32 as isize,
+            sub.as_ptr(),
+            name.as_ptr(),
+            0x10,
+            std::ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    status == 0 && value == 1
+}
+
+/// False when Windows is asked to cut animation down: nothing may then move.
+pub fn motion() -> bool {
+    MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The faces the window draws with: the same Arial as the websites, and Consolas for output and figures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Body,
+    Bold,
+    /// Titles and the verdict word.
+    Head,
+    /// Output, commands and figures.
+    Mono,
+}
+
+fn face_name(face: Face) -> (&'static str, i32) {
+    match face {
+        Face::Mono => ("Consolas", 400),
+        Face::Head | Face::Bold => ("Arial", 700),
+        Face::Body => ("Arial", 400),
+    }
+}
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -294,32 +405,54 @@ impl Canvas {
         }
     }
 
-    /// Text centred on the point, or starting there when `left`.
-    pub fn text(
-        &self,
-        at: (f32, f32),
-        words: &str,
-        size: f32,
-        colour: u32,
-        bold: bool,
-        left: bool,
-    ) {
-        self.put(at, words, size, colour, bold, if left { 0 } else { 6 });
+    /// A crisp, square, filled rectangle, snapped to whole screen pixels.
+    pub fn block(&self, x: f32, y: f32, w: f32, h: f32, colour: u32) {
+        let k = self.k;
+        let (x0, y0) = ((x * k).round(), (y * k).round());
+        let (x1, y1) = (((x + w) * k).round(), ((y + h) * k).round());
+        let mut brush: HANDLE = std::ptr::null_mut();
+        // SAFETY: live graphics; the brush is freed once.
+        unsafe {
+            GdipCreateSolidFill(0xFF00_0000 | colour, &mut brush);
+            GdipFillRectangle(
+                self.g,
+                brush,
+                x0,
+                y0,
+                (x1 - x0).max(1.0),
+                (y1 - y0).max(1.0),
+            );
+            GdipDeleteBrush(brush);
+        }
     }
 
-    /// Text ending at the point.
-    pub fn text_right(&self, at: (f32, f32), words: &str, size: f32, colour: u32) {
-        self.put(at, words, size, colour, false, 2);
+    /// One logical pixel of line, in whole screen pixels.
+    fn hair(&self) -> f32 {
+        (self.k.round().max(1.0)) / self.k
     }
 
-    fn put(&self, at: (f32, f32), words: &str, size: f32, colour: u32, bold: bool, align: u32) {
-        let face = wide("Segoe UI");
+    /// A square 1px frame, drawn inside the rectangle.
+    pub fn frame(&self, x: f32, y: f32, w: f32, h: f32, colour: u32) {
+        let t = self.hair();
+        self.block(x, y, w, t, colour);
+        self.block(x, y + h - t, w, t, colour);
+        self.block(x, y, t, h, colour);
+        self.block(x + w - t, y, t, h, colour);
+    }
+
+    pub fn rule(&self, x: f32, y: f32, w: f32, colour: u32) {
+        self.block(x, y, w, self.hair(), colour);
+    }
+
+    /// How wide these words are when drawn, in logical pixels.
+    pub fn measure(&self, words: &str, size: f32, face: Face) -> f32 {
+        let (name, weight) = face_name(face);
+        let name = wide(name);
         let units: Vec<u16> = words.encode_utf16().collect();
         let height = (size * self.k) as i32;
-        let bgr = ((colour & 255) << 16) | (colour & 0xFF00) | (colour >> 16);
-        // SAFETY: live DC; the font is selected, used and deleted here.
+        let mut extent = [0i32; 2];
+        // SAFETY: live DC; the font is selected, measured and deleted here.
         unsafe {
-            let weight = if bold { 700 } else { 400 };
             let font = CreateFontW(
                 -height,
                 0,
@@ -334,7 +467,158 @@ impl Canvas {
                 0,
                 5,
                 0,
-                face.as_ptr(),
+                name.as_ptr(),
+            );
+            let old = SelectObject(self.dc, font);
+            GetTextExtentPoint32W(self.dc, units.as_ptr(), units.len() as i32, &mut extent);
+            SelectObject(self.dc, old);
+            DeleteObject(font);
+        }
+        extent[0] as f32 / self.k
+    }
+
+    /// A circle outline centred on the point.
+    pub fn ring(&self, cx: f32, cy: f32, r: f32, colour: u32) {
+        let mut pen: HANDLE = std::ptr::null_mut();
+        let k = self.k;
+        // SAFETY: live graphics; the pen is freed once.
+        unsafe {
+            GdipCreatePen1(0xFF00_0000 | colour, 1.5 * k, 2, &mut pen);
+            GdipDrawEllipse(
+                self.g,
+                pen,
+                (cx - r) * k,
+                (cy - r) * k,
+                2.0 * r * k,
+                2.0 * r * k,
+            );
+            GdipDeletePen(pen);
+        }
+    }
+
+    /// A square frame `t` logical pixels thick, drawn inside the rectangle.
+    pub fn frame_t(&self, x: f32, y: f32, w: f32, h: f32, t: f32, colour: u32) {
+        self.block(x, y, w, t, colour);
+        self.block(x, y + h - t, w, t, colour);
+        self.block(x, y, t, h, colour);
+        self.block(x + w - t, y, t, h, colour);
+    }
+
+    /// A straight line `thick` logical pixels wide.
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), thick: f32, colour: u32) {
+        let mut pen: HANDLE = std::ptr::null_mut();
+        let k = self.k;
+        // SAFETY: live graphics; the pen is freed once.
+        unsafe {
+            GdipCreatePen1(0xFF00_0000 | colour, thick * k, 2, &mut pen);
+            GdipDrawLine(self.g, pen, from.0 * k, from.1 * k, to.0 * k, to.1 * k);
+            GdipDeletePen(pen);
+        }
+    }
+
+    /// A cross centred on the point.
+    pub fn cross(&self, cx: f32, cy: f32, half: f32, colour: u32) {
+        let mut pen: HANDLE = std::ptr::null_mut();
+        let k = self.k;
+        // SAFETY: live graphics; the pen is freed once.
+        unsafe {
+            GdipCreatePen1(0xFF00_0000 | colour, 2.0 * k, 2, &mut pen);
+            GdipDrawLine(
+                self.g,
+                pen,
+                (cx - half) * k,
+                (cy - half) * k,
+                (cx + half) * k,
+                (cy + half) * k,
+            );
+            GdipDrawLine(
+                self.g,
+                pen,
+                (cx + half) * k,
+                (cy - half) * k,
+                (cx - half) * k,
+                (cy + half) * k,
+            );
+            GdipDeletePen(pen);
+        }
+    }
+
+    /// A right-pointing triangle with its left edge at x, centred on y.
+    pub fn play(&self, x: f32, cy: f32, size: f32, colour: u32) {
+        let k = self.k;
+        let (h, top) = (size * k, (cy - size / 2.0) * k);
+        let mut path: HANDLE = std::ptr::null_mut();
+        let mut brush: HANDLE = std::ptr::null_mut();
+        // SAFETY: path and brush are created, used and freed here.
+        unsafe {
+            GdipCreatePath(0, &mut path);
+            GdipAddPathLine(path, x * k, top, x * k + h * 0.9, top + h / 2.0);
+            GdipAddPathLine(path, x * k + h * 0.9, top + h / 2.0, x * k, top + h);
+            GdipClosePathFigure(path);
+            GdipCreateSolidFill(0xFF00_0000 | colour, &mut brush);
+            GdipFillPath(self.g, brush, path);
+            GdipDeleteBrush(brush);
+            GdipDeletePath(path);
+        }
+    }
+
+    /// Text centred on the point, or starting there when `left`.
+    pub fn text(
+        &self,
+        at: (f32, f32),
+        words: &str,
+        size: f32,
+        colour: u32,
+        bold: bool,
+        left: bool,
+    ) {
+        let face = if bold { Face::Bold } else { Face::Body };
+        self.put(at, words, size, colour, face, if left { 0 } else { 6 });
+    }
+
+    /// Text in a chosen face, starting at the point.
+    pub fn text_in(&self, at: (f32, f32), words: &str, size: f32, colour: u32, face: Face) {
+        self.put(at, words, size, colour, face, 0);
+    }
+
+    /// Text in a chosen face, centred on the point.
+    pub fn text_mid(&self, at: (f32, f32), words: &str, size: f32, colour: u32, face: Face) {
+        self.put(at, words, size, colour, face, 6);
+    }
+
+    /// Text ending at the point.
+    pub fn text_right(&self, at: (f32, f32), words: &str, size: f32, colour: u32) {
+        self.put(at, words, size, colour, Face::Body, 2);
+    }
+
+    /// Text ending at the point, in a chosen face.
+    pub fn text_right_in(&self, at: (f32, f32), words: &str, size: f32, colour: u32, face: Face) {
+        self.put(at, words, size, colour, face, 2);
+    }
+
+    fn put(&self, at: (f32, f32), words: &str, size: f32, colour: u32, face: Face, align: u32) {
+        let (name, weight) = face_name(face);
+        let name = wide(name);
+        let units: Vec<u16> = words.encode_utf16().collect();
+        let height = (size * self.k) as i32;
+        let bgr = ((colour & 255) << 16) | (colour & 0xFF00) | (colour >> 16);
+        // SAFETY: live DC; the font is selected, used and deleted here.
+        unsafe {
+            let font = CreateFontW(
+                -height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                name.as_ptr(),
             );
             let old = SelectObject(self.dc, font);
             SetBkMode(self.dc, 1);
@@ -359,6 +643,10 @@ pub fn start() -> f32 {
     // SAFETY: plain start-up calls with live out-parameters; the screen DC is released.
     unsafe {
         SetProcessDPIAware();
+        let mut on: i32 = 1;
+        if SystemParametersInfoW(0x1042, 0, (&mut on as *mut i32).cast(), 0) != 0 {
+            MOTION.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut token = 0usize;
         let input = StartupInput {
             version: 1,
@@ -528,8 +816,8 @@ pub fn run(shape: &Shape, k: f32, handle: Proc) {
                 1,
             );
         } else {
-            // A dark title bar, to match.
-            let on: i32 = 1;
+            // A title bar in the same theme.
+            let on: i32 = i32::from(pal().dark);
             DwmSetWindowAttribute(window, 20, (&on as *const i32).cast(), 4);
         }
         if shape.tile.is_some() {
