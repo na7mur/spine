@@ -5,48 +5,63 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Spine</title>
-<style>
-:root{--bg:#0f1115;--card:#181b22;--line:#2a2f3a;--text:#e8eaf0;--dim:#8b93a7;--ok:#43c27a;--now:#f0b64a;--bad:#ff5d6c;--bar:#5b8cff}
+<style>/* The look is shared with Spine's window and the websites: plain page, black ink, thin lines, flat bars, square 2px buttons. */
+:root{color-scheme:light dark;--bg:#fff;--text:#000;--dim:#595959;--line:#e4e4e4;--track:#e9e9e9;--code:#f1f1f1;--ok:#16703e;--now:#85570a;--bad:#b42323;--bar:#1f4fd6;--font:Arial,"Helvetica Neue",Helvetica,sans-serif;--mono:"Cascadia Mono",Consolas,ui-monospace,monospace}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1918;--text:#f5f4ef;--dim:#b0aea3;--line:#393836;--track:#33312e;--code:#252422;--ok:#6fd79a;--now:#e8b44f;--bad:#ff8a80;--bar:#8fb0ff}}
 *{box-sizing:border-box}
-body{margin:0 auto;background:var(--bg);color:var(--text);font:14px/1.4 "Segoe UI",system-ui,sans-serif;padding:12px;max-width:960px}
-.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:10px}
-h2{font-size:12px;letter-spacing:.06em;color:var(--dim);margin:0 0 6px;font-weight:600}
-.big{font-size:23px;font-weight:650}
+body{margin:0 auto;background:var(--bg);color:var(--text);font:14px/1.45 var(--font);padding:28px 24px 40px;max-width:760px}
+:focus-visible{outline:2px solid var(--bar);outline-offset:2px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.card{border-top:1px solid var(--line);padding:16px 0 18px;margin:0}
+#head{border-top:0;padding-top:12px}
+h2{font-size:13px;margin:0 0 10px;font-weight:700;text-transform:lowercase;letter-spacing:0}
+.big{font-size:30px;line-height:1.15;font-weight:700;letter-spacing:-.02em;margin:2px 0 6px}
 .dim{color:var(--dim);font-size:12.5px}
-.bar{height:12px;background:#252a35;border-radius:6px;overflow:hidden;margin:6px 0}
+.bar{height:6px;background:var(--track);margin:8px 0}
 .bar i{display:block;height:100%;background:var(--bar);width:0}
-.bar.thin{height:6px;margin:0}
+#head .bar{height:8px;margin:10px 0 8px}
+.bar.thin{margin:0}
 .ok .bar i{background:var(--ok)}.stop .bar i{background:var(--bad)}
-.card.ok{border-color:var(--ok)}.card.stop{border-color:var(--bad)}
-.card.bad{border-color:var(--bad);background:#2a151a}.card.warn{border-color:var(--now);background:#261f12}
-.step{display:grid;grid-template-columns:190px 1fr 80px 110px;gap:10px;padding:3px 0;align-items:center}
-.step .t,.step .u{text-align:right;font-variant-numeric:tabular-nums}
-.done{color:var(--ok)}.done .bar i{background:var(--ok)}
-.now{color:var(--now)}.now .bar i{background:var(--now)}
-.failed{color:var(--bad)}.failed .bar i{background:var(--bad)}
+.step{display:grid;grid-template-columns:minmax(150px,1fr) 120px 72px 110px;gap:0 18px;padding:9px 0;align-items:center;border-top:1px solid var(--line)}
+.step:first-of-type{border-top:0}
+.step .t,.step .u{text-align:right;font:12px var(--mono);font-variant-numeric:tabular-nums}
+.step .n{overflow-wrap:anywhere}
+.done{color:var(--text)}.done .bar i{background:var(--ok)}
+.now{color:var(--text);font-weight:700}.now .bar i{background:var(--bar)}
+.failed{color:var(--text);font-weight:700}.failed .bar i{background:var(--bad)}
 .todo{color:var(--dim)}
+.step .mk{display:inline-block;width:1.4em;font-weight:700}
+.done .mk{color:var(--ok)}.failed .mk{color:var(--bad)}.now .mk{color:var(--bar)}
 .red{color:var(--bad)}.yellow{color:var(--now)}.green{color:var(--ok)}
-pre{background:#0b0d11;border-radius:8px;padding:8px;margin:6px 0;overflow:auto;font:12px/1.4 Consolas,monospace;max-height:190px;white-space:pre-wrap;word-break:break-word;color:var(--text)}
+pre{background:var(--code);padding:10px 12px;margin:8px 0;overflow:auto;font:12px/1.5 var(--mono);max-height:190px;white-space:pre-wrap;word-break:break-word;color:var(--text)}
 pre.tall{max-height:520px}
-button,select,input{background:#252a35;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:5px 9px;font:inherit}
-button{cursor:pointer}button.on{background:var(--bar);border-color:var(--bar)}
-kbd{font:11px Consolas,monospace;border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-right:5px;color:var(--dim)}
-.on kbd{color:#fff}
+button,select,input{background:transparent;color:var(--text);border:2px solid var(--text);border-radius:3px;padding:5px 11px;font:700 12.5px var(--font)}
+select,input{border-width:1px;border-radius:0;font-weight:400;padding:5px 10px}
+button{cursor:pointer}button:hover{background:var(--text);color:var(--bg)}
+button.tab{border:0;border-bottom:2px solid transparent;border-radius:0;padding:6px 2px;margin-right:12px;text-transform:lowercase;font-size:14px;color:var(--dim)}
+button.tab:hover{background:none;color:var(--text)}
+button.tab.on{color:var(--text);border-bottom-color:var(--text)}
+button.on:not(.tab){background:var(--text);color:var(--bg)}
+kbd{font:11px var(--mono);margin-right:5px;color:var(--dim)}
+button:hover kbd,button.on:not(.tab) kbd{color:inherit}
 select{width:100%}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
-td{padding:2px 0;overflow-wrap:anywhere}td+td{text-align:right;color:var(--dim);white-space:nowrap;padding-left:10px}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-@media(max-width:700px){.two{grid-template-columns:1fr}.step{grid-template-columns:150px 1fr 70px}.step .u{display:none}}
+td{padding:4px 0;overflow-wrap:anywhere}td+td{text-align:right;color:var(--dim);white-space:nowrap;padding-left:14px;font-family:var(--mono);font-size:12px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+.brand{margin-bottom:14px;color:var(--dim);font-size:12px}.brand b{color:var(--text);font-size:21px;text-transform:lowercase;margin-right:6px}
+@media(max-width:700px){.two{grid-template-columns:1fr}.step{grid-template-columns:1fr 90px 64px;gap:0 12px}.step .u{display:none}}
+@media(prefers-reduced-motion:no-preference){button{transition:background-color .12s,color .12s}}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
-<div class="dim" style="margin-bottom:6px"><b style="color:var(--text);font-size:16px">Spine</b> by nazmur</div>
-<div class="row" style="margin-bottom:6px">
-  <button data-view="main"><kbd>M</kbd>Main</button>
-  <button data-view="details"><kbd>D</kbd>Details</button>
-  <button data-view="errors"><kbd>E</kbd>Errors</button>
+<div class="brand"><b>spine</b> by nazmur</div>
+<div class="row" style="margin-bottom:2px;gap:0">
+  <button class="tab" data-view="main"><kbd>M</kbd>Main</button>
+  <button class="tab" data-view="details"><kbd>D</kbd>Details</button>
+  <button class="tab" data-view="errors"><kbd>E</kbd>Errors</button>
+</div>
+<div class="row" style="margin:6px 0 12px">
   <button id="bLog"><kbd>L</kbd>Open log</button>
   <button id="bCopy"><kbd>C</kbd>Copy</button>
   <button id="bSlow" data-view="report"><kbd>R</kbd>Slow report</button>
@@ -54,7 +69,7 @@ td{padding:2px 0;overflow-wrap:anywhere}td+td{text-align:right;color:var(--dim);
   <button id="bStop" title="Ends the background program">Stop monitor</button>
   <span class="dim" id="note">connecting…</span>
 </div>
-<div class="row" style="margin-bottom:10px"><select id="picker" title="Run history"></select></div>
+<div class="row" style="margin-bottom:6px"><select id="picker" title="Run history"></select></div>
 <div class="card" id="head"></div>
 <div class="card" id="problems"></div>
 <div data-page="main">
@@ -81,6 +96,9 @@ const pre = (lines, tall) => el("pre", tall ? "tall" : "", lines.join("\n"));
 const query = new URLSearchParams(location.search);
 let data = null, chosen = query.get("run") || "", view = query.get("view") || "main", busy = false, again = false;
 
+// A step named by its raw command reads as plain words: the program it runs.
+const plain = n => { n = String(n || "").trim(); if (!/[\\/=]|^(python|bash) /.test(n)) return n;
+  const w = n.split(/\s+/)[0].split(/[\\/]/).pop().replace(/\.exe$/i, ""); return "Running " + w; };
 const kindName = k => k === "task" ? "Command" : "Build";
 const mark = s => s === "passed" ? "✓" : s === "stopped" ? "✗" : s === "running" ? "▶" : "?";
 
@@ -90,7 +108,7 @@ function draw() {
   if (document.activeElement !== picker) {
     picker.replaceChildren(new Option("Run history: newest run (follows along)", ""), ...data.history.map(h => {
       const day = new Date(h.started * 1000).toLocaleDateString([], {month: "short", day: "numeric"});
-      return new Option(`${mark(h.state)} ${day} ${clock(h.started)} · ${kindName(h.kind)} · ${h.state === "stopped" ? "stopped at " + h.step : h.state} · ${span(h.elapsed)}`, h.id);
+      return new Option(`${mark(h.state)} ${day} ${clock(h.started)} · ${kindName(h.kind)} · ${h.state === "stopped" ? "stopped at " + plain(h.step) : h.state} · ${span(h.elapsed)}`, h.id);
     }));
     picker.value = chosen;
   }
@@ -102,7 +120,7 @@ function draw() {
   if (!run) bits.push(el("div", "big", "No run yet"), el("div", "dim", "This window updates by itself when a build or test starts. To try it, run this in the Spine folder (needs Python):"),
     pre(["python check.py run --in C:\\path\\to\\project --name tests -- <your test command>"]));
   else {
-    bits.push(el("div", "dim", `${(run.project || "").toUpperCase()} CHECKS · ${kindName(run.kind)} · started ${clock(run.started)} · ${live ? "running" : "took"} ${span(run.elapsed)}`));
+    bits.push(el("div", "dim", `${(run.project || "checks")} · ${kindName(run.kind)} · started ${clock(run.started)} · ${live ? "running" : "took"} ${span(run.elapsed)}`));
     if (live) {
       bits.push(el("div", "big", run.no_estimate ? "Running (first time, no estimate yet)" : `${run.percent}% · done around ${clock(run.finish)}`), bar(run.percent / 100));
       const range = run.finish_high - run.finish_low > 60 ? ` (between ${clock(run.finish_low)} and ${clock(run.finish_high)})` : "";
@@ -112,7 +130,7 @@ function draw() {
     } else {
       const done = run.steps.filter(s => s.state === "done").length;
       bits.push(el("div", "big " + (run.state === "passed" ? "green" : "red"),
-        run.state === "passed" ? "✓ PASSED, the build is finished" : run.state === "stopped" ? "✗ STOPPED at " + run.step : run.state === "unsure" ? "? NOT PROVEN, do not count this as a pass" : "? Ended without a result"),
+        run.state === "passed" ? "✓ Passed" : run.state === "stopped" ? "✗ Stopped at " + plain(run.step) : run.state === "unsure" ? "? Not proven, do not count this as a pass" : "? Ended without a result"),
         bar(run.state === "passed" ? 1 : done / Math.max(1, run.steps.length)),
         el("div", "dim", `Finished ${clock(run.started + run.elapsed)}`));
     }
@@ -121,9 +139,9 @@ function draw() {
   document.title = (live ? run.percent + "% " : run ? mark(run.state) + " " : "") + "Spine";
 
   // problems: always visible
-  const p = [el("h2", "", "PROBLEMS")];
+  const p = [el("h2", "", "problems")];
   const d = run && run.diagnosis;
-  if (d) p.push(el("div", "big red", run.state === "unsure" ? "Not proven" : "Failed at " + d.step), el("div", "", "Why: " + d.why), el("div", "yellow", "Do next: " + d.next), pre(d.lines));
+  if (d) p.push(el("div", "big red", run.state === "unsure" ? "Not proven" : "Failed at " + plain(d.step)), el("div", "", "Why: " + d.why), el("div", "yellow", "Do next: " + d.next), pre(d.lines));
   for (const a of data.alerts) p.push(el("div", "yellow", `⚠ ${a.text} Likely cause: ${a.cause}. ${a.fix}`));
   if (run && run.failed_tests.length) p.push(el("div", "red", "Failed tests:"), pre(run.failed_tests));
   else if (run && run.guessed.length) p.push(el("div", "red", "Failing (worked out from position, confirmed at the end):"), pre(run.guessed));
@@ -135,12 +153,13 @@ function draw() {
   fill("problems", ...p);
 
   // steps
-  const rows = [el("h2", "", "STEPS")];
+  const rows = [el("h2", "", "steps")];
   const sign = {done: "✓", now: "▶", failed: "✗", todo: "·"};
   if (run) for (const s of run.steps) {
     const row = el("div", "step " + s.state);
     const share = s.state === "done" || s.state === "failed" ? 1 : s.state === "todo" ? 0 : run.step_fraction;
-    row.append(el("div", "", `${sign[s.state]} ${s.name}`), bar(share, true),
+    const nm = el("div", "n"); nm.append(el("span", "mk", sign[s.state]), plain(s.name));
+    row.append(nm, bar(share, true),
       el("div", "t", s.state === "failed" ? "failed" : s.seconds === null ? "" : span(s.seconds)),
       el("div", "u dim", s.usual != null ? "usually " + span(s.usual) : "never timed"));
     rows.push(row);
@@ -150,13 +169,13 @@ function draw() {
   fill("steps", ...rows);
 
   // now running
-  const n = [el("h2", "", "NOW RUNNING")];
+  const n = [el("h2", "", "now running")];
   if (live && run.position) {
     const x = run.position;
     n.push(el("div", "", `${x.file} (about test ${x.n} of ${x.of} in this file)`), bar(x.n / x.of), el("div", "dim", x.test),
       el("div", "dim", `pytest: this file ${Math.round(100 * x.n / x.of)}% · whole suite ${Math.round(100 * run.tests.done / run.test_total)}%`));
   } else if (live) {
-    n.push(el("div", "", `${run.step}: ${run.sub_label}`), bar(run.sub_fraction ?? run.step_fraction));
+    n.push(el("div", "", `${plain(run.step)}: ${run.sub_label}`), bar(run.sub_fraction ?? run.step_fraction));
   }
   if (live && run.quiet_for > 60) n.push(el("div", "yellow", `Nothing new written for ${span(run.quiet_for)}`));
   if (data.processes.length) n.push(table(data.processes.map(q => [q.what, `${span(q.age)} · ${q.cpu}% of a core · ${q.mb} MB`])));
@@ -164,7 +183,7 @@ function draw() {
   fill("now", ...n);
 
   // slow spots
-  const s = [el("h2", "", "SLOW SPOTS")];
+  const s = [el("h2", "", "slow spots")];
   if (run) {
     if (run.slow.over.length) s.push(...run.slow.over.map(t => el("div", "yellow", "⚠ " + t)));
     else s.push(el("div", "dim", "No step was slower than usual."));
@@ -178,27 +197,27 @@ function draw() {
   // details and errors pages
   if (run) {
     const x = run.details;
-    fill("details", el("h2", "", "DETAILS"),
-      table(run.steps.filter(q => q.state === "done" || q.state === "failed").map(q => [q.name, `${q.seconds === null ? "-" : span(q.seconds)} · usual ${q.usual != null ? span(q.usual) : "-"}`])),
+    fill("details", el("h2", "", "details"),
+      table(run.steps.filter(q => q.state === "done" || q.state === "failed").map(q => [plain(q.name), `${q.seconds === null ? "-" : span(q.seconds)} · usual ${q.usual != null ? span(q.usual) : "-"}`])),
       el("div", "", `Warning lines: ${x.warnings}`), x.warning_lines.length ? pre(x.warning_lines) : null,
       ...x.summaries.map(t => el("div", "", t)),
       el("div", "", `Skipped with a reason: ${x.skipped.length}`), x.skipped.length ? pre(x.skipped) : null,
       x.cpu != null ? el("div", "", `CPU now ${x.cpu}%, average ${x.cpu_average}%`) : null);
-    fill("errors", el("h2", "", "ERRORS (first one, with the lines around it)"),
+    fill("errors", el("h2", "", "first error, with the lines around it"),
       run.errors.context.length ? pre(run.errors.context, true) : el("div", "green", "None so far."),
-      run.errors.all.length ? el("h2", "", "ALL ERROR LINES") : null, run.errors.all.length ? pre(run.errors.all, true) : null);
+      run.errors.all.length ? el("h2", "", "all error lines") : null, run.errors.all.length ? pre(run.errors.all, true) : null);
   }
   if (run) {
-    const rows = run.steps.map(q => [q.name, q.seconds === null || q.state === "todo" ? "-" : span(q.seconds), q.usual != null ? span(q.usual) : "-",
+    const rows = run.steps.map(q => [plain(q.name), q.seconds === null || q.state === "todo" ? "-" : span(q.seconds), q.usual != null ? span(q.usual) : "-",
       q.state === "done" && q.usual && q.seconds > 1.5 * q.usual && q.seconds - q.usual > 20 ? "slower than usual" : q.state === "failed" ? "failed" : ""]);
     const grid = el("table");
     for (const r of [["Step", "This run", "Usually", ""], ...rows]) { const tr = el("tr"); tr.append(...r.map(c => el("td", "", c))); grid.append(tr); }
     const openIt = el("button", "", "Open as a file (Notepad)"); openIt.onclick = () => openFile("slow");
-    fill("report", el("h2", "", "SLOW REPORT"),
+    fill("report", el("h2", "", "slow report"),
       ...(run.slow.over.length ? run.slow.over.map(t => el("div", "yellow", "⚠ " + t)) : [el("div", "green", "✓ No step was slower than usual.")]),
       ...data.alerts.map(a => el("div", "yellow", `⚠ ${a.text} Likely cause: ${a.cause}. ${a.fix}`)),
       grid,
-      run.slow.tests ? el("h2", "", "SLOWEST TESTS") : null,
+      run.slow.tests ? el("h2", "", "slowest tests") : null,
       run.slow.tests ? table(run.slow.tests.map(x => [x.name, x.seconds + "s"])) : null,
       el("div", "row"), openIt);
   }
