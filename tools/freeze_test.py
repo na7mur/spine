@@ -35,6 +35,9 @@ DATA = work / "data"
 PROJ = work / "proj"
 ENV = dict(os.environ, SPINE_PORT=PORT, SPINE_DATA=str(DATA))
 ENV.pop("SPINE_DEMO", None)
+# Spine also looks for logs in Claude's scratch folders under LOCALAPPDATA: a test monitor must not see anyone else's.
+(Path(DATA).parent / "localappdata").mkdir(parents=True, exist_ok=True)
+ENV["LOCALAPPDATA"] = str(Path(DATA).parent / "localappdata")
 failures: list[str] = []
 
 
@@ -245,6 +248,8 @@ def main():
             slow = max(slow, time.time() - began)
             check(ok != 0, "a window answers Windows within 3 seconds")
         check(hwnds, "there was a window to ask")
+        # A side copy on its own port leaves windows open when it stops (they are not the everyday ones): close ours.
+        c.call("window", action="close", target=flood["run"])
 
     # ---- 5. stop, start, restart, again and again, with calls from other threads -------------------------------------
     c.call("service", action="start")
