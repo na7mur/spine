@@ -396,19 +396,81 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
     page.0
 }
 
-/// Everything that can be clicked, as (x, y, width, height).  Drawing, the cursor and the hover use the same list.
-/// The first three are Web and the history arrows; then the tabs, the row under them, and the bottom buttons.
-fn targets() -> Vec<(f32, f32, f32, f32)> {
-    let w = W as f32;
+type Rect = (f32, f32, f32, f32);
+
+/// Everything in a window that can be pressed.  Each is drawn in, hovered in and pressed in the same rectangle, from
+/// `controls`: nothing else decides where a click lands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Control {
+    OpenPage,
+    Older,
+    Newer,
+    Tab(usize),
+    Picker,
+    Pin,
+    PopOut,
+    Update,
+    Button(usize),
+    Row(usize),
+}
+
+const OPEN_PAGE: Rect = (266.0, 24.0, 76.0, 22.0);
+const OLDER: Rect = (350.0, 24.0, 26.0, 24.0);
+const NEWER: Rect = (390.0, 24.0, 26.0, 24.0);
+
+/// The rectangle of one tab: it runs up to where the next begins, so the row of tabs has no dead gaps.
+fn tab_rect(i: usize) -> Rect {
+    let left = TAB_AT[i].0 - 8.0;
+    let right = TABS
+        .get(i + 1)
+        .map_or(W as f32 - 24.0, |_| TAB_AT[i + 1].0 - 8.0);
+    (left, 62.0, right - left, 38.0)
+}
+
+fn button_rect(i: usize) -> Rect {
+    (BUTTONS[i].1, 582.0, BUTTONS[i].2, 32.0)
+}
+
+/// Every control that is on offer now, in the order they win where two meet.
+fn controls(s: &State) -> Vec<(Control, Rect)> {
     let mut all = vec![
-        (w - 104.0 - 72.0, 24.0, 76.0, 22.0),
-        (350.0, 24.0, 26.0, 24.0),
-        (390.0, 24.0, 26.0, 24.0),
+        (Control::OpenPage, OPEN_PAGE),
+        (Control::Older, OLDER),
+        (Control::Newer, NEWER),
     ];
-    all.extend((0..TABS.len()).map(|i| (TAB_AT[i].0 - 8.0, 64.0, TAB_AT[i].1 + 16.0, 34.0)));
-    all.extend([PICKER, PIN, POPOUT, UPDATE]);
-    all.extend(BUTTONS.iter().map(|&(_, x, width)| (x, 582.0, width, 32.0)));
+    all.extend((0..TABS.len()).map(|i| (Control::Tab(i), tab_rect(i))));
+    if s.task.is_none() {
+        all.push((Control::Picker, PICKER));
+    }
+    all.extend([
+        (Control::Pin, PIN),
+        (Control::PopOut, POPOUT),
+        (Control::Update, UPDATE),
+    ]);
+    all.extend((0..BUTTONS.len()).map(|i| (Control::Button(i), button_rect(i))));
+    if shows_overview(s) {
+        let rows = s.view["tasks"].as_array().map_or(0, Vec::len).min(MAX_ROWS);
+        let first = TOP + 51.0 - 27.0;
+        all.extend((0..rows).map(|i| {
+            (
+                Control::Row(i),
+                (24.0, first + i as f32 * 54.0, W as f32 - 48.0, 54.0),
+            )
+        }));
+    }
     all
+}
+
+fn control_at(s: &State, at: (f32, f32)) -> Option<Control> {
+    controls(s)
+        .into_iter()
+        .find(|(_, r)| within(at, *r))
+        .map(|c| c.0)
+}
+
+/// The mouse is over this control.
+fn hovered(s: &State, control: Control) -> bool {
+    s.mouse.is_some_and(|m| control_at(s, m) == Some(control))
 }
 
 const PICKER: (f32, f32, f32, f32) = (24.0, 108.0, 176.0, 24.0);
@@ -454,18 +516,8 @@ fn clickable(s: &State, m: (f32, f32)) -> bool {
     if s.menu {
         (0..choices(s).len()).any(|i| within(m, item(i)))
     } else {
-        targets().into_iter().any(|r| within(m, r))
-            || (shows_overview(s)
-                && overview_row_at(m.1, s.view["tasks"].as_array().map_or(0, Vec::len)).is_some())
+        control_at(s, m).is_some()
     }
-}
-
-fn hot(s: &State, x: f32, y: f32) -> bool {
-    s.mouse.is_some_and(|m| {
-        targets()
-            .into_iter()
-            .any(|r| within((x, y), r) && within(m, r))
-    })
 }
 
 /// The banner is gone from the picture, but its words still say what this window follows: they sit in the title row.
@@ -626,18 +678,28 @@ fn frame(c: &Canvas, s: &State) {
     let p = gdi::pal();
     let w = W as f32;
     c.block(0.0, 0.0, w, H as f32, p.bg);
-    let tg = targets();
-    let over = |i: usize| s.mouse.is_some_and(|m| within(m, tg[i]));
+    let over = |control: Control| hovered(s, control);
     c.text_in((24.0, 35.0), "spine", 21.0, p.ink, Face::Head);
     let by = 24.0 + c.measure("spine", 21.0, Face::Head) + 8.0;
     c.text_in((by, 36.0), "by nazmur", 12.0, p.mute, Face::Body);
-    link(c, w - 104.0, 35.0, "Open page", over(0), true);
+    link(
+        c,
+        w - 104.0,
+        35.0,
+        "Open page",
+        over(Control::OpenPage),
+        true,
+    );
     // History arrows: square boxes with the arrow drawn in the exact middle.
     let newer = !s.chosen.is_empty();
     for i in 0..2 {
-        let r = tg[i + 1];
+        let (r, control) = if i == 0 {
+            (OLDER, Control::Older)
+        } else {
+            (NEWER, Control::Newer)
+        };
         let dead = i == 1 && !newer;
-        let hover = over(i + 1) && !dead;
+        let hover = over(control) && !dead;
         let ink = if dead { p.rule } else { p.ink };
         if hover {
             c.block(r.0, r.1, r.2, r.3, p.ink);
@@ -651,7 +713,7 @@ fn frame(c: &Canvas, s: &State) {
     }
     for (i, name) in TABS.iter().enumerate() {
         let on = i == s.tab;
-        let ink = if on || hot(s, TAB_AT[i].0 + 1.0, 70.0) {
+        let ink = if on || hovered(s, Control::Tab(i)) {
             p.ink
         } else {
             p.mute
@@ -707,7 +769,7 @@ fn frame(c: &Canvas, s: &State) {
         c.tri_down(PICKER.0 + PICKER.2 - 12.0, PICKER.1 + 12.0, 3.0, p.ink);
     }
     // "On top" is a link that stays bold while it is on.
-    let pin_over = hot(s, PIN.0 + 1.0, PIN.1 + 1.0);
+    let pin_over = hovered(s, Control::Pin);
     link(
         c,
         PIN.0 + 2.0,
@@ -716,10 +778,11 @@ fn frame(c: &Canvas, s: &State) {
         pin_over || s.pinned,
         false,
     );
-    let pop_over = hot(s, POPOUT.0 + 1.0, POPOUT.1 + 1.0);
+    let pop_over = hovered(s, Control::PopOut);
     link(c, POPOUT.0 + 2.0, 120.0, "Pop out", pop_over, false);
-    for (label, x, width) in BUTTONS {
-        let r = (x, 582.0, width, 32.0);
+    for (index, (label, _, _)) in BUTTONS.iter().enumerate() {
+        let label = *label;
+        let r = button_rect(index);
         let stop = label == "Stop Spine";
         let label = match (stop, s.online) {
             (true, false) => "Start Spine",
@@ -727,7 +790,7 @@ fn frame(c: &Canvas, s: &State) {
             (true, true) => "Hold to stop",
             _ => label,
         };
-        let hover = hot(s, x + 1.0, 583.0);
+        let hover = hovered(s, Control::Button(index));
         button(c, r, label, hover);
         if let (true, Some(at)) = (stop && s.online, s.hold) {
             // A red line grows along the bottom edge while the button is held.
@@ -744,7 +807,7 @@ fn frame(c: &Canvas, s: &State) {
     } else {
         s.update.clone()
     };
-    let hover = hot(s, UPDATE.0 + 1.0, UPDATE.1 + 1.0);
+    let hover = hovered(s, Control::Update);
     c.text_in(
         (24.0, 631.0),
         &fit(
@@ -790,6 +853,7 @@ fn offered(s: &State) -> Option<String> {
 }
 
 /// Which overview row (0 to 2) a click at this height is on, if any.  Rows are 54 high, the first centred 51 below TOP.
+#[cfg(test)]
 fn overview_row_at(y: f32, rows: usize) -> Option<usize> {
     let first = TOP + 51.0 - 27.0;
     if y < first {
@@ -1657,7 +1721,6 @@ fn pop_out() {
 fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
     let port = port(&s.data);
     s.said.clear();
-    let w = W as f32;
     let at = (x, y);
     if s.menu {
         s.menu = false;
@@ -1668,103 +1731,89 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
         {
             s.session = id;
         }
-    } else if (22.0..50.0).contains(&y) {
-        if x >= 388.0 {
-            step_history(s, false);
-        } else if x >= 348.0 {
-            step_history(s, true);
-        } else if x > w - 178.0 && x < w - 98.0 {
-            // A page from a stopped monitor would be dead: start it first.
-            if ask(port, "GET", "/health").is_some() || start_spine(&s.data) {
-                browser(self::port(&s.data));
-                s.said = "Opened the full page in your browser".into();
-            } else {
-                s.said = "Spine did not start".into();
+    } else if let Some(control) = control_at(s, at) {
+        match control {
+            Control::Newer => step_history(s, false),
+            Control::Older => step_history(s, true),
+            Control::OpenPage => {
+                // A page from a stopped monitor would be dead: start it first.
+                if ask(port, "GET", "/health").is_some() || start_spine(&s.data) {
+                    browser(self::port(&s.data));
+                    s.said = "Opened the full page in your browser".into();
+                } else {
+                    s.said = "Spine did not start".into();
+                }
             }
-        }
-    } else if (62.0..100.0).contains(&y) {
-        let tab = (0..TABS.len())
-            .rev()
-            .find(|i| x >= TAB_AT[*i].0 - 8.0)
-            .unwrap_or(0);
-        pick_tab(s, tab);
-    } else if let Some(row) = shows_overview(s)
-        .then(|| overview_row_at(y, s.view["tasks"].as_array().map_or(0, Vec::len)))
-        .flatten()
-    {
-        // A task whose window was closed comes back: the same request Claude's window tool makes.
-        let key = s.view["tasks"][row]["key"]
-            .as_str()
-            .unwrap_or("")
-            .replace(' ', "%20");
-        let token = std::fs::read_to_string(control::token_file(&s.data)).unwrap_or_default();
-        let done = !key.is_empty()
-            && ask_with(
-                port,
-                "POST",
-                &format!("/window?action=open&target={key}"),
-                token.trim(),
-            )
-            .is_some_and(|b| b.contains("\"ok\":true"));
-        s.said = if done {
-            "Opened that task's window".into()
-        } else {
-            "Could not open that window".into()
-        };
-    } else if within(at, PICKER) {
-        s.menu = s.task.is_none(); // a task's window shows its name, not a list
-    } else if within(at, PIN) {
-        s.pinned = !s.pinned;
-        gdi::stay_on_top(window, s.pinned);
-    } else if within(at, POPOUT) {
-        pop_out();
-    } else if within(at, UPDATE) {
-        update_button(s);
-    } else if (582.0..614.0).contains(&y) {
-        match BUTTONS
-            .iter()
-            .find(|b| x >= b.1 && x <= b.1 + b.2)
-            .map(|b| b.0)
-        {
-            Some("Open log") if s.task.is_some() && s.view["run"].is_null() => {
-                s.said = "This task has no log yet".into();
-            }
-            Some("Open log") => {
-                let id = s.view["run"]["id"]
+            Control::Tab(tab) => pick_tab(s, tab),
+            Control::Row(row) => {
+                // A task whose window was closed comes back: the same request Claude's window tool makes.
+                let key = s.view["tasks"][row]["key"]
                     .as_str()
                     .unwrap_or("")
                     .replace(' ', "%20");
-                let opened = ask(port, "POST", &format!("/open/log?run={id}"))
-                    .is_some_and(|b| b.contains("true"));
-                s.said = if opened {
-                    "Opened in Notepad"
-                } else {
-                    "That log is gone"
-                }
-                .into();
-            }
-            Some("Copy") => {
-                let words = s.view["run"]["summary"].as_str().unwrap_or("");
-                let done = !words.is_empty() && copy(words);
+                let token =
+                    std::fs::read_to_string(control::token_file(&s.data)).unwrap_or_default();
+                let done = !key.is_empty()
+                    && ask_with(
+                        port,
+                        "POST",
+                        &format!("/window?action=open&target={key}"),
+                        token.trim(),
+                    )
+                    .is_some_and(|b| b.contains("\"ok\":true"));
                 s.said = if done {
-                    "Copied a summary, ready to paste"
+                    "Opened that task's window".into()
                 } else {
-                    "Nothing to copy yet"
-                }
-                .into();
+                    "Could not open that window".into()
+                };
             }
-            // Stopping the monitor takes a hold: the timer ends it once the button has been held long enough.
-            Some("Stop Spine") if s.online => s.hold = Some(std::time::Instant::now()),
-            Some("Stop Spine") => {
-                s.online = start_spine(&s.data);
-                s.said = if s.online {
-                    "Spine started"
-                } else {
-                    "Spine did not start"
-                }
-                .into();
+            Control::Picker => s.menu = true,
+            Control::Pin => {
+                s.pinned = !s.pinned;
+                gdi::stay_on_top(window, s.pinned);
             }
-            _ => {}
+            Control::PopOut => pop_out(),
+            Control::Update => update_button(s),
+            Control::Button(index) => match BUTTONS[index].0 {
+                "Open log" if s.task.is_some() && s.view["run"].is_null() => {
+                    s.said = "This task has no log yet".into();
+                }
+                "Open log" => {
+                    let id = s.view["run"]["id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .replace(' ', "%20");
+                    let opened = ask(port, "POST", &format!("/open/log?run={id}"))
+                        .is_some_and(|b| b.contains("true"));
+                    s.said = if opened {
+                        "Opened in Notepad"
+                    } else {
+                        "That log is gone"
+                    }
+                    .into();
+                }
+                "Copy" => {
+                    let words = s.view["run"]["summary"].as_str().unwrap_or("");
+                    let done = !words.is_empty() && copy(words);
+                    s.said = if done {
+                        "Copied a summary, ready to paste"
+                    } else {
+                        "Nothing to copy yet"
+                    }
+                    .into();
+                }
+                // Stopping the monitor takes a hold: the timer ends it once the button has been held long enough.
+                _ if s.online => s.hold = Some(std::time::Instant::now()),
+                _ => {
+                    s.online = start_spine(&s.data);
+                    s.said = if s.online {
+                        "Spine started"
+                    } else {
+                        "Spine did not start"
+                    }
+                    .into();
+                }
+            },
         }
     }
 }
@@ -1940,10 +1989,7 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
                     ((lp >> 16) & 0xFFFF) as i16 as f32 / s.scale,
                 );
                 // Redraw only when what is under the mouse changes.
-                let under = |m: Option<(f32, f32)>| {
-                    m.and_then(|m| targets().into_iter().position(|r| within(m, r)))
-                };
-                let changed = s.menu || under(s.mouse) != under(Some(at));
+                let changed = s.menu || s.mouse.and_then(|m| control_at(s, m)) != control_at(s, at);
                 s.mouse = Some(at);
                 if changed {
                     redraw();
@@ -2242,23 +2288,25 @@ mod tests {
                         let mut s = state(view.clone(), tab, task, pinned, update);
                         s.online = online;
                         s.said = "Spine stopped".into();
-                        let c = Canvas::recording(W, H);
-                        draw(&c, &s);
-                        let texts = c.texts();
-                        let here = format!("{name}, tab {tab}, task window {task}, pinned {pinned}, online {online}");
-                        for (i, a) in texts.iter().enumerate() {
-                            if a.x0 < 8.0 || a.x1 > W as f32 - 8.0 {
-                                problems.push(format!(
-                                    "{here}: {:?} runs out of the window ({:.0}..{:.0})",
-                                    a.words, a.x0, a.x1
-                                ));
-                            }
-                            for b in &texts[i + 1..] {
-                                if overlap(a, b) {
+                        for k in [1.0f32, 1.5] {
+                            let c = Canvas::recording(W, H, k);
+                            draw(&c, &s);
+                            let texts = c.texts();
+                            let here = format!("{name} at {k}x, tab {tab}, task window {task}, pinned {pinned}, online {online}");
+                            for (i, a) in texts.iter().enumerate() {
+                                if a.x0 < 8.0 || a.x1 > W as f32 - 8.0 {
                                     problems.push(format!(
-                                        "{here}: {:?} overlaps {:?}",
-                                        a.words, b.words
+                                        "{here}: {:?} runs out of the window ({:.0}..{:.0})",
+                                        a.words, a.x0, a.x1
                                     ));
+                                }
+                                for b in &texts[i + 1..] {
+                                    if overlap(a, b) {
+                                        problems.push(format!(
+                                            "{here}: {:?} overlaps {:?}",
+                                            a.words, b.words
+                                        ));
+                                    }
                                 }
                             }
                         }
@@ -2289,8 +2337,11 @@ mod tests {
     #[test]
     fn nothing_clickable_overlaps_and_every_label_fits_its_place() {
         let _ = gdi::start();
-        let c = Canvas::recording(W, H);
-        let all = targets();
+        let c = Canvas::recording(W, H, 1.0);
+        let all: Vec<Rect> = controls(&state(json!({}), 0, false, false, ""))
+            .into_iter()
+            .map(|c| c.1)
+            .collect();
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 let apart =
@@ -2325,5 +2376,85 @@ mod tests {
             PIN.0 + 2.0 + pinned + 8.0 <= POPOUT.0 + 2.0,
             "Pinned runs into Pop out"
         );
+    }
+
+    /// Presses and hovers at the left edge, middle and right edge of every control, at three display scalings: each
+    /// must be that control and nothing else, and the words drawn for it must lie inside its rectangle.
+    #[test]
+    fn every_control_answers_where_it_is_drawn() {
+        let _ = gdi::start();
+        let tasks: Vec<Value> = (0..3)
+            .map(|i| json!({"key": format!("k{i}"), "title": long_name(), "state": "active", "colour": 255}))
+            .collect();
+        let mut main_overview = state(json!({"tasks": tasks, "sessions": []}), 0, false, false, "");
+        main_overview.mouse = None;
+        let cases = [
+            ("main window with tasks", main_overview),
+            (
+                "task window",
+                state(
+                    json!({}),
+                    0,
+                    true,
+                    true,
+                    "Version 0.9.1 is available. Press to update.",
+                ),
+            ),
+            ("plain main window", state(json!({}), 2, false, false, "")),
+        ];
+        for k in [1.0f32, 1.25, 1.5] {
+            for (name, base) in &cases {
+                let c = Canvas::recording(W, H, k);
+                draw(&c, base);
+                let texts = c.texts();
+                for (control, r) in controls(base) {
+                    let mid = r.1 + r.3 / 2.0;
+                    // What the window turns a pixel position back into, as it does for a real click.
+                    let logical = |x: f32| ((x * k).round()) / k;
+                    for x in [r.0 + 1.5, r.0 + r.2 / 2.0, r.0 + r.2 - 1.5] {
+                        let at = (logical(x), logical(mid));
+                        assert_eq!(
+                            control_at(base, at),
+                            Some(control),
+                            "{name} at {k}x: a press at {at:?} is not {control:?}"
+                        );
+                        let mut hover = state(
+                            base.view.clone(),
+                            base.tab,
+                            base.task.is_some(),
+                            base.pinned,
+                            &base.update,
+                        );
+                        hover.mouse = Some(at);
+                        assert!(
+                            hovered(&hover, control),
+                            "{name} at {k}x: hover at {at:?} is not {control:?}"
+                        );
+                    }
+                    let words: Option<Vec<String>> = match control {
+                        Control::OpenPage => Some(vec!["Open page".into()]),
+                        Control::Tab(i) => Some(vec![TABS[i].to_lowercase()]),
+                        Control::Pin => Some(vec!["Pin".into(), "Pinned".into()]),
+                        Control::PopOut => Some(vec!["Pop out".into()]),
+                        Control::Button(i) => Some(match BUTTONS[i].0 {
+                            "Stop Spine" => vec!["Hold to stop".into(), "Start Spine".into()],
+                            other => vec![other.to_string()],
+                        }),
+                        _ => None,
+                    };
+                    if let Some(words) = words {
+                        let drawn = texts.iter().find(|t| words.contains(&t.words));
+                        let t = drawn.unwrap_or_else(|| {
+                            panic!("{name} at {k}x: nothing drawn for {control:?}")
+                        });
+                        assert!(
+                            t.x0 >= r.0 - 1.0 && t.x1 <= r.0 + r.2 + 1.0 && t.y >= r.1 && t.y <= r.1 + r.3,
+                            "{name} at {k}x: {:?} is drawn at {:.0}..{:.0},{:.0} but {control:?} answers in {r:?}",
+                            t.words, t.x0, t.x1, t.y
+                        );
+                    }
+                }
+            }
+        }
     }
 }

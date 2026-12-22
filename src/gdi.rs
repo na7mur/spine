@@ -755,12 +755,13 @@ pub fn start() -> f32 {
 impl Canvas {
     /// A canvas that draws on an off-screen bitmap and remembers every piece of text, so a test can check that
     /// nothing overlaps or runs out of the window.
-    pub fn recording(w: i32, h: i32) -> Canvas {
+    pub fn recording(w: i32, h: i32, k: f32) -> Canvas {
         // SAFETY: handles made here live as long as the test process; nothing is shared.
         unsafe {
             let screen = GetDC(std::ptr::null_mut());
             let dc = CreateCompatibleDC(screen);
-            let bitmap = CreateCompatibleBitmap(screen, w, h);
+            let bitmap =
+                CreateCompatibleBitmap(screen, (w as f32 * k) as i32, (h as f32 * k) as i32);
             SelectObject(dc, bitmap);
             ReleaseDC(std::ptr::null_mut(), screen);
             let mut g: HANDLE = std::ptr::null_mut();
@@ -768,7 +769,7 @@ impl Canvas {
             Canvas {
                 g,
                 dc,
-                k: 1.0,
+                k,
                 log: Some(std::cell::RefCell::new(Vec::new())),
             }
         }
