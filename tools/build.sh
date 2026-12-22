@@ -28,6 +28,8 @@ python tools/secrets_http_test.py target/release/spine.exe
 step "secrets hidden"
 python tools/update_script_test.py
 step "update script"
+python tools/headers_test.py target/release/spine.exe
+step "page headers"
 mkdir -p out
 "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" //Q installer/spine.iss
 step "installer files"
