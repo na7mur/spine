@@ -286,7 +286,7 @@ def main():
     gentle = ("import signal, sys, time, pathlib\n"
               "def bye(*a):\n    pathlib.Path(sys.argv[1]).write_text('cleaned')\n    sys.exit(0)\n"
               "signal.signal(signal.SIGBREAK, bye)\nprint('ready', flush=True)\n"
-              f"time.sleep(120)  # {TAG}gentle\n")
+              f"while True:  # {TAG}gentle (short sleeps: Python runs a signal handler between bytecodes, not inside one long sleep)\n    time.sleep(0.1)\n")
     said, err = c.call("run_start", folder=str(PROJ), command=[sys.executable, "-c", gentle, str(marker)], window=False)
     check(not err and said["ok"], "a command that handles Ctrl+Break starts")
     gentle_run = said["run"]
