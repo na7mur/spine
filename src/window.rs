@@ -19,11 +19,10 @@ const W: i32 = 440;
 const H: i32 = 654;
 const UPDATE: (f32, f32, f32, f32) = (24.0, 620.0, 392.0, 24.0);
 const TABS: [&str; 4] = ["Main", "Errors", "Details", "Slow"];
-const BUTTONS: [(&str, f32, f32); 4] = [
-    ("Open log", 24.0, 80.0),
-    ("Copy", 112.0, 58.0),
-    ("Slow report", 178.0, 94.0),
-    ("Stop Spine", 316.0, 100.0),
+const BUTTONS: [(&str, f32, f32); 3] = [
+    ("Open log", 24.0, 88.0),
+    ("Copy", 120.0, 64.0),
+    ("Stop Spine", 288.0, 128.0),
 ];
 /// How many rows of a text page fit.
 const ROWS: usize = 21;
@@ -207,12 +206,87 @@ fn poll(data: PathBuf, task: Option<(String, i32)>) {
     }
 }
 
-fn short(words: &str, n: usize) -> String {
-    if words.chars().count() <= n {
-        words.to_string()
-    } else {
-        format!("{}\u{2026}", words.chars().take(n - 1).collect::<String>())
+/// These words, cut with an ellipsis so they are no wider than `max` logical pixels when drawn.
+fn fit(c: &Canvas, words: &str, size: f32, face: gdi::Face, max: f32) -> String {
+    let chars = words.chars().count();
+    // Few enough characters that even the widest would fit: no need to measure.
+    if chars as f32 * size * 0.62 <= max || c.measure(words, size, face) <= max {
+        return words.to_string();
     }
+    let (mut low, mut high) = (0, chars);
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let cut = format!(
+            "{}\u{2026}",
+            words.chars().take(mid).collect::<String>().trim_end()
+        );
+        if c.measure(&cut, size, face) <= max {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    format!(
+        "{}\u{2026}",
+        words.chars().take(low).collect::<String>().trim_end()
+    )
+}
+
+/// Words broken at spaces into lines no wider than `max` pixels, at most `lines` of them, the last ending in an ellipsis
+/// when there is more.  A word wider than a line is cut where it overflows.
+fn wrap(
+    c: &Canvas,
+    words: &str,
+    size: f32,
+    face: gdi::Face,
+    max: f32,
+    lines: usize,
+) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut line = String::new();
+    let mut rest: std::collections::VecDeque<String> =
+        words.split_whitespace().map(str::to_string).collect();
+    while let Some(word) = rest.pop_front() {
+        let tried = if line.is_empty() {
+            word.clone()
+        } else {
+            format!("{line} {word}")
+        };
+        if c.measure(&tried, size, face) <= max {
+            line = tried;
+            continue;
+        }
+        if line.is_empty() {
+            // One word wider than the line: as much of it as fits, then the rest goes on the next line.
+            let mut n = word.chars().count();
+            while n > 1 && c.measure(&word.chars().take(n).collect::<String>(), size, face) > max {
+                n -= 1;
+            }
+            out.push(word.chars().take(n).collect());
+            let tail: String = word.chars().skip(n).collect();
+            if !tail.is_empty() {
+                rest.push_front(tail);
+            }
+        } else {
+            out.push(std::mem::take(&mut line));
+            rest.push_front(word);
+        }
+        if out.len() == lines {
+            break;
+        }
+    }
+    if !line.is_empty() && out.len() < lines {
+        out.push(line);
+    }
+    if !rest.is_empty() && !out.is_empty() {
+        let last = out.len() - 1;
+        let marked = format!("{}\u{2026}", out[last].trim_end_matches('\u{2026}'));
+        out[last] = fit(c, &marked, size, face, max);
+        if !out[last].ends_with('\u{2026}') {
+            out[last].push('\u{2026}');
+        }
+    }
+    out
 }
 
 /// A text page being put together: (text, colour, heading).
@@ -327,7 +401,7 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
 fn targets() -> Vec<(f32, f32, f32, f32)> {
     let w = W as f32;
     let mut all = vec![
-        (w - 112.0, 24.0, 72.0, 22.0),
+        (w - 104.0 - 72.0, 24.0, 76.0, 22.0),
         (350.0, 24.0, 26.0, 24.0),
         (390.0, 24.0, 26.0, 24.0),
     ];
@@ -338,8 +412,8 @@ fn targets() -> Vec<(f32, f32, f32, f32)> {
 }
 
 const PICKER: (f32, f32, f32, f32) = (24.0, 108.0, 176.0, 24.0);
-const PIN: (f32, f32, f32, f32) = (214.0, 108.0, 48.0, 24.0);
-const POPOUT: (f32, f32, f32, f32) = (252.0, 108.0, 60.0, 24.0);
+const PIN: (f32, f32, f32, f32) = (214.0, 108.0, 56.0, 24.0);
+const POPOUT: (f32, f32, f32, f32) = (282.0, 108.0, 64.0, 24.0);
 
 /// The choices in the session list: (session id, label).
 fn choices(s: &State) -> Vec<(String, String)> {
@@ -597,36 +671,39 @@ fn frame(c: &Canvas, s: &State) {
         .into_iter()
         .find(|c| c.0 == s.session)
         .map(|c| c.1);
-    let session = if s.task.is_some() {
-        "This window follows one task".to_string()
-    } else if s.session.is_empty() {
+    let session = if s.session.is_empty() {
         "All sessions".to_string()
     } else {
         picked.unwrap_or_else(|| "That session has closed".to_string())
     };
-    // The session box: a 1px frame; a task's window has nothing to pick, so it is words only.
-    c.frame_t(PICKER.0, PICKER.1, PICKER.2, PICKER.3, 1.0, p.ink);
     if s.task.is_some() {
-        // A task window shows its task by name, in the task's own colour.
+        // A task's window follows its task and has nothing to pick: its name is a plain title in the task's colour,
+        // not a box, so nothing looks like a menu that does nothing.
         let (colour, words) = banner(s);
-        c.block(PICKER.0 + 8.0, PICKER.1 + 5.0, 4.0, 14.0, colour);
+        c.block(PICKER.0, PICKER.1 + 5.0, 4.0, 14.0, colour);
         c.text_in(
-            (PICKER.0 + 20.0, PICKER.1 + 12.0),
-            &short(&words, 22),
+            (PICKER.0 + 14.0, PICKER.1 + 12.0),
+            &fit(
+                c,
+                &words,
+                12.5,
+                Face::Bold,
+                PIN.0 - 10.0 - (PICKER.0 + 14.0),
+            ),
             12.5,
             p.ink,
-            Face::Body,
+            Face::Bold,
         );
     } else {
+        // The session box: a 1px frame and a triangle, and it opens a list.
+        c.frame_t(PICKER.0, PICKER.1, PICKER.2, PICKER.3, 1.0, p.ink);
         c.text_in(
             (PICKER.0 + 10.0, PICKER.1 + 12.0),
-            &short(&session, 26),
+            &fit(c, &session, 12.5, Face::Body, PICKER.2 - 34.0),
             12.5,
             p.ink,
             Face::Body,
         );
-    }
-    if s.task.is_none() {
         c.tri_down(PICKER.0 + PICKER.2 - 12.0, PICKER.1 + 12.0, 3.0, p.ink);
     }
     // "On top" is a link that stays bold while it is on.
@@ -670,7 +747,17 @@ fn frame(c: &Canvas, s: &State) {
     let hover = hot(s, UPDATE.0 + 1.0, UPDATE.1 + 1.0);
     c.text_in(
         (24.0, 631.0),
-        &short(&words, 62),
+        &fit(
+            c,
+            &words,
+            11.5,
+            if offer.is_some() {
+                Face::Bold
+            } else {
+                Face::Body
+            },
+            392.0,
+        ),
         11.5,
         if offer.is_some() || hover {
             p.ink
@@ -782,7 +869,13 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
             .as_str()
             .filter(|x| !x.is_empty())
             .unwrap_or("Claude");
-        c.text_in((44.0, y - 7.0), &short(title, 22), 13.5, p.ink, Face::Bold);
+        c.text_in(
+            (44.0, y - 7.0),
+            &fit(c, title, 13.5, Face::Bold, 148.0),
+            13.5,
+            p.ink,
+            Face::Bold,
+        );
         // What it is doing; a finished task says how it ended.
         let doing = t["now"]
             .as_str()
@@ -793,7 +886,13 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
             (_, Some(x)) => sentence(&x),
             _ => String::new(),
         };
-        c.text_in((44.0, y + 9.0), &short(&sub, 24), 11.5, p.mute, Face::Body);
+        c.text_in(
+            (44.0, y + 9.0),
+            &fit(c, &sub, 11.5, Face::Body, 148.0),
+            11.5,
+            p.mute,
+            Face::Body,
+        );
         let (kind, word) = task_verdict(t["state"].as_str().unwrap_or(""));
         let tone = tone_of(kind);
         small_mark(
@@ -834,7 +933,13 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
         .filter_map(Value::as_str)
         .take(2)
     {
-        c.text_in((24.0, y), &short(x, 58), 12.5, p.mute, Face::Body);
+        c.text_in(
+            (24.0, y),
+            &fit(c, x, 12.5, Face::Body, 392.0),
+            12.5,
+            p.mute,
+            Face::Body,
+        );
         y += 18.0;
         any_line = true;
     }
@@ -880,7 +985,7 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
     };
     c.text_in(
         (24.0, y + 20.0),
-        &short(&last, 58),
+        &fit(c, &last, 12.5, Face::Body, 392.0),
         12.5,
         p.mute,
         Face::Body,
@@ -897,17 +1002,19 @@ fn job_card(c: &Canvas, job: &Value) {
         job["total"].as_u64().unwrap_or(0),
     );
     let title = format!("Claude \u{b7} {}", job["title"].as_str().unwrap_or(""));
-    label(c, TOP + 15.0, &short(&title, 30), p.ink);
     let left = job["left"]
         .as_f64()
         .map(|l| format!(" \u{b7} about {} left", span(l)))
         .unwrap_or_default();
-    c.text_right(
-        (w - 24.0, TOP + 15.0),
-        &format!("{done} of {total}{left}"),
-        12.0,
-        p.mute,
+    let count = format!("{done} of {total}{left}");
+    let room = w - 48.0 - c.measure(&count, 12.0, Face::Body) - 16.0;
+    label(
+        c,
+        TOP + 15.0,
+        &fit(c, &title, 13.0, Face::Bold, room),
+        p.ink,
     );
+    c.text_right((w - 24.0, TOP + 15.0), &count, 12.0, p.mute);
     let percent = job["percent"].as_f64().unwrap_or(0.0) as f32;
     bar(
         c,
@@ -923,7 +1030,7 @@ fn job_card(c: &Canvas, job: &Value) {
         .unwrap_or(if done == total { "All done" } else { "" });
     c.text_in(
         (24.0, TOP + 58.0),
-        &short(now, 54),
+        &fit(c, now, 12.5, Face::Body, 392.0),
         12.5,
         p.mute,
         Face::Body,
@@ -976,7 +1083,7 @@ fn step_row(c: &Canvas, kind: &str, y: f32, name: &str, fill: f32, took: &str, u
     } else {
         Face::Body
     };
-    c.text_in((48.0, y), &short(name, 24), 12.5, ink, face);
+    c.text_in((48.0, y), &fit(c, name, 12.5, face, 166.0), 12.5, ink, face);
     bar(c, 222.0, y, 80.0, 6.0, fill, tone);
     c.text_right_in((w - 76.0, y), took, 11.5, ink, Face::Mono);
     c.text_right_in((w - 24.0, y), usual, 11.5, p.mute, Face::Mono);
@@ -1124,7 +1231,7 @@ fn main_page(c: &Canvas, s: &State) {
     };
     c.text_in(
         (24.0, top + 56.0),
-        &short(&headline, 48),
+        &fit(c, &headline, 14.0, Face::Bold, 392.0),
         14.0,
         p.ink,
         Face::Bold,
@@ -1134,8 +1241,23 @@ fn main_page(c: &Canvas, s: &State) {
         "passed" => 100.0,
         "" => 0.0,
         _ => {
-            100.0 * steps.iter().filter(|x| x["state"] == "done").count() as f64
-                / steps.len().max(1) as f64
+            // How far it got: the steps done, and the part of the one that broke that it had run (a step with no
+            // usual time counts as half), so a failed single step is not drawn as nothing.
+            let done = steps.iter().filter(|x| x["state"] == "done").count() as f64;
+            let broke = steps
+                .iter()
+                .find(|x| x["state"] == "failed" || x["state"] == "now")
+                .map(|x| {
+                    match (
+                        x["seconds"].as_f64(),
+                        x["usual"].as_f64().filter(|u| *u > 0.0),
+                    ) {
+                        (Some(t), Some(u)) => (t / u).clamp(0.05, 0.95),
+                        _ => 0.5,
+                    }
+                })
+                .unwrap_or(0.0);
+            100.0 * (done + broke) / steps.len().max(1) as f64
         }
     } as f32;
     // Nothing is drawn as a bar when Spine is not running: a full grey bar looked like a result.
@@ -1164,7 +1286,7 @@ fn main_page(c: &Canvas, s: &State) {
     }
     c.text_in(
         (24.0, top + 96.0),
-        &short(&sub, 58),
+        &fit(c, &sub, 12.0, Face::Body, 392.0),
         12.0,
         p.mute,
         Face::Body,
@@ -1178,7 +1300,13 @@ fn main_page(c: &Canvas, s: &State) {
     if state == "running" && steps.len() <= 1 {
         let counter = run["counter"].as_str().unwrap_or("");
         if !counter.is_empty() {
-            c.text_in((24.0, y), &short(counter, 52), 16.0, p.ink, Face::Bold);
+            c.text_in(
+                (24.0, y),
+                &fit(c, counter, 16.0, Face::Bold, 392.0),
+                16.0,
+                p.ink,
+                Face::Bold,
+            );
             y += 28.0;
         }
         label(c, y, "latest output", p.ink);
@@ -1219,7 +1347,7 @@ fn main_page(c: &Canvas, s: &State) {
             for (i, l) in lines.iter().enumerate() {
                 c.text_in(
                     (24.0, y + 21.0 + i as f32 * 17.0),
-                    &short(l, 58),
+                    &fit(c, l, 11.5, Face::Mono, 392.0),
                     11.5,
                     p.mute,
                     Face::Mono,
@@ -1241,19 +1369,53 @@ fn main_page(c: &Canvas, s: &State) {
             .collect();
         label(c, y, "first error", tone);
         c.block(24.0, y + 14.0, w - 48.0, 72.0, p.code);
-        let lines: Vec<&str> = if context.is_empty() {
-            vec![why]
+        // The real first error where the log has one; else what Spine concluded, if that says something; else the
+        // last thing the command wrote.  Never only "the lines below show it" with nothing below.
+        let generic = why.is_empty() || why.starts_with("A step stopped with an error");
+        let mut lines: Vec<(String, Face)> = vec![];
+        if !context.is_empty() {
+            for (i, l) in context.iter().enumerate() {
+                let face = if i == 0 { Face::MonoBold } else { Face::Mono };
+                let room = 3 - lines.len().min(3);
+                if room == 0 {
+                    break;
+                }
+                for part in wrap(
+                    c,
+                    l.trim_end(),
+                    11.5,
+                    face,
+                    368.0,
+                    if i == 0 { room.min(2) } else { 1 },
+                ) {
+                    lines.push((part, face));
+                }
+            }
+        } else if !generic {
+            for part in wrap(c, why, 11.5, Face::MonoBold, 368.0, 3) {
+                lines.push((part, Face::MonoBold));
+            }
         } else {
-            context
-        };
-        for (i, l) in lines.iter().enumerate() {
-            c.text_in(
-                (36.0, y + 32.0 + i as f32 * 18.0),
-                &short(l.trim_end(), 50),
-                11.5,
-                p.ink,
-                if i == 0 { Face::MonoBold } else { Face::Mono },
-            );
+            let last: Vec<&str> = ["prev_line", "last_line"]
+                .iter()
+                .filter_map(|k| run[*k].as_str())
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if last.is_empty() {
+                lines.push((
+                    "It stopped without printing an error.".to_string(),
+                    Face::Mono,
+                ));
+            } else {
+                lines.push(("The last lines it wrote:".to_string(), Face::MonoBold));
+                for l in last.iter().rev().take(2).rev() {
+                    lines.push((fit(c, l, 11.5, Face::Mono, 368.0), Face::Mono));
+                }
+            }
+        }
+        for (i, (line, face)) in lines.iter().take(3).enumerate() {
+            c.text_in((36.0, y + 32.0 + i as f32 * 18.0), line, 11.5, p.ink, *face);
         }
         y += 108.0;
     }
@@ -1309,7 +1471,7 @@ fn main_page(c: &Canvas, s: &State) {
             if y < 540.0 {
                 c.text_in(
                     (24.0, y + 10.0),
-                    &short(alert, 58),
+                    &fit(c, alert, 12.5, Face::Body, 392.0),
                     12.5,
                     p.amber,
                     Face::Body,
@@ -1399,7 +1561,7 @@ fn draw(c: &Canvas, s: &State) {
             };
             c.text_in(
                 (r.0 + 12.0, r.1 + 13.0),
-                &short(&label, 48),
+                &fit(c, &label, 12.5, face, 366.0),
                 12.5,
                 ink,
                 face,
@@ -1511,7 +1673,7 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             step_history(s, false);
         } else if x >= 348.0 {
             step_history(s, true);
-        } else if x > w - 114.0 && x < w - 36.0 {
+        } else if x > w - 178.0 && x < w - 98.0 {
             // A page from a stopped monitor would be dead: start it first.
             if ask(port, "GET", "/health").is_some() || start_spine(&s.data) {
                 browser(self::port(&s.data));
@@ -1550,7 +1712,7 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             "Could not open that window".into()
         };
     } else if within(at, PICKER) {
-        s.menu = s.task.is_none();
+        s.menu = s.task.is_none(); // a task's window shows its name, not a list
     } else if within(at, PIN) {
         s.pinned = !s.pinned;
         gdi::stay_on_top(window, s.pinned);
@@ -1581,7 +1743,6 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
                 }
                 .into();
             }
-            Some("Slow report") => pick_tab(s, 3),
             Some("Copy") => {
                 let words = s.view["run"]["summary"].as_str().unwrap_or("");
                 let done = !words.is_empty() && copy(words);
@@ -1902,6 +2063,7 @@ pub fn run(data: PathBuf, another: bool, task: Option<(String, i32, Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_click_finds_the_overview_row_under_it() {
@@ -1918,6 +2080,250 @@ mod tests {
             overview_row_at(TOP + 51.0 + 108.0, 2),
             None,
             "only two tasks"
+        );
+    }
+
+    // ---- the layout check -----------------------------------------------------------------------------------------
+    // Every state below is drawn for real (off screen) and measured: no two pieces of text may overlap, none may run
+    // out of the window, no two clickable things may overlap, and a label must fit its button or link slot.
+
+    fn state(view: Value, tab: usize, task: bool, pinned: bool, update: &str) -> State {
+        State {
+            data: PathBuf::new(),
+            scale: 1.0,
+            view,
+            online: true,
+            said: String::new(),
+            tab,
+            scroll: 0,
+            chosen: String::new(),
+            mouse: None,
+            session: String::new(),
+            menu: false,
+            pinned,
+            update: update.to_string(),
+            updating: false,
+            task: task.then(|| ("4a91206e".to_string(), 0)),
+            over: None,
+            close: false,
+            ul_from: tab,
+            ul_at: None,
+            hold: None,
+        }
+    }
+
+    fn long_name() -> String {
+        "A very long session or task name that will never fit on one line of the window".to_string()
+    }
+
+    fn views() -> Vec<(&'static str, Value)> {
+        let steps = |kinds: &[&str]| -> Value {
+            Value::Array(
+                kinds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| {
+                        json!({"name": format!("{} step number {i} with a rather long name", long_name()),
+                               "state": k, "seconds": 3725.0, "usual": 4000.0})
+                    })
+                    .collect(),
+            )
+        };
+        let run = |state: &str, step_kinds: &[&str], extra: Value| -> Value {
+            let mut r = json!({"state": state, "step": format!("{} step", long_name()), "steps": steps(step_kinds),
+                "percent": 42.0, "elapsed": 7325.0, "started": 1_797_000_000.0, "left": 3725.0, "kind": "build",
+                "counter": "Compiling 1234 of 5678 crates in the workspace with a long description",
+                "last_line": "x".repeat(200), "prev_line": "y".repeat(200),
+                "diagnosis": {"why": "A step stopped with an error; the lines below show it."},
+                "errors": {"context": [], "all": []}, "failed_tests": [], "details": {}, "slow": {}, "log": "C:\\a\\b.log"});
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                r[k] = v.clone();
+            }
+            r
+        };
+        let sessions: Vec<Value> = (0..14)
+            .map(
+                |i| json!({"id": format!("{i:04}abcdef"), "title": format!("{} {i}", long_name())}),
+            )
+            .collect();
+        let tasks: Vec<Value> = (0..5)
+            .map(|i| {
+                let kind = ["active", "failed", "done", "quiet", "active"][i % 5];
+                json!({"key": format!("k{i}"), "title": long_name(), "state": kind,
+                       "now": long_name(), "total": 9, "done": i, "colour": 0x3366cc, "left": 7325.0, "took": 3725.0})
+            })
+            .collect();
+        let job = json!({"title": long_name(), "session": "0001abcdef", "steps": steps(&["done", "done", "now", "todo", "todo", "todo",
+            "todo", "todo", "todo", "todo", "todo", "todo", "todo"])});
+        let base = |r: Value| {
+            json!({"run": r, "jobs": [], "sessions": sessions, "tasks": [], "history": [{"id": "a"}, {"id": "b"}],
+            "alerts": [{"text": "x".repeat(120)}], "pc": {"cpu": 12, "memory": 55}})
+        };
+        let mut with_tasks = base(run("running", &["done", "now", "todo"], json!({})));
+        with_tasks["tasks"] = json!(tasks);
+        let mut with_job = base(run("running", &["done", "now", "todo"], json!({})));
+        with_job["jobs"] = json!([job]);
+        vec![
+            ("idle", base(Value::Null)),
+            (
+                "running many steps",
+                base(run(
+                    "running",
+                    &["done", "done", "now", "todo", "todo"],
+                    json!({}),
+                )),
+            ),
+            (
+                "running one step",
+                base(run("running", &["now"], json!({}))),
+            ),
+            (
+                "running no estimate",
+                base(run(
+                    "running",
+                    &["now", "todo"],
+                    json!({"no_estimate": true, "percent": 0.0}),
+                )),
+            ),
+            ("passed", base(run("passed", &["done", "done"], json!({})))),
+            (
+                "failed, no context",
+                base(run("stopped", &["failed"], json!({}))),
+            ),
+            (
+                "failed, long context",
+                base(run(
+                    "stopped",
+                    &["done", "failed", "todo"],
+                    json!({"errors": {"context": [
+                    "z".repeat(300), "error[E0308]: mismatched types ".repeat(6), "third line"], "all": ["e"]},
+                    "failed_tests": ["tests/test_a.py::test_long_name_".to_string() + &"n".repeat(200)]}),
+                )),
+            ),
+            (
+                "not proven",
+                base(run(
+                    "unsure",
+                    &["done"],
+                    json!({"diagnosis": {"why": "q".repeat(250)}}),
+                )),
+            ),
+            ("ended", base(run("ended", &["done", "todo"], json!({})))),
+            ("many tasks", with_tasks),
+            ("a to-do list", with_job),
+        ]
+    }
+
+    fn overlap(a: &gdi::Drawn, b: &gdi::Drawn) -> bool {
+        let across = a.x0.max(b.x0) < a.x1.min(b.x1) - 1.0;
+        let down = (a.y - b.y).abs() < 0.45 * (a.size + b.size) / 2.0;
+        across && down
+    }
+
+    #[test]
+    fn nothing_overlaps_or_runs_out_of_the_window_in_any_state() {
+        let _ = gdi::start();
+        let mut problems: Vec<String> = vec![];
+        let updates = [
+            "",
+            "Version 0.9.1 is available. Press to update.",
+            "Installing when the build ends.",
+            "Could not reach GitHub. Check the internet connection; Spine will try again later.",
+        ];
+        for (name, view) in views() {
+            for tab in 0..4 {
+                for (task, pinned, update) in [
+                    (false, false, updates[0]),
+                    (true, true, updates[1]),
+                    (false, true, updates[2]),
+                    (true, false, updates[3]),
+                ] {
+                    for online in [true, false] {
+                        let mut s = state(view.clone(), tab, task, pinned, update);
+                        s.online = online;
+                        s.said = "Spine stopped".into();
+                        let c = Canvas::recording(W, H);
+                        draw(&c, &s);
+                        let texts = c.texts();
+                        let here = format!("{name}, tab {tab}, task window {task}, pinned {pinned}, online {online}");
+                        for (i, a) in texts.iter().enumerate() {
+                            if a.x0 < 8.0 || a.x1 > W as f32 - 8.0 {
+                                problems.push(format!(
+                                    "{here}: {:?} runs out of the window ({:.0}..{:.0})",
+                                    a.words, a.x0, a.x1
+                                ));
+                            }
+                            for b in &texts[i + 1..] {
+                                if overlap(a, b) {
+                                    problems.push(format!(
+                                        "{here}: {:?} overlaps {:?}",
+                                        a.words, b.words
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The same fault in many states is one fault: group by what is wrong, and name the first state it shows in.
+        let mut kinds: Vec<String> = vec![];
+        for p in &problems {
+            let what = p.split_once(": ").map_or(p.as_str(), |x| x.1);
+            if !kinds.iter().any(|k| k.ends_with(what)) {
+                kinds.push(format!(
+                    "[{}] {what}",
+                    p.split_once(": ").map_or("", |x| x.0)
+                ));
+            }
+        }
+        assert!(
+            kinds.is_empty(),
+            "{} faults ({} in all):\n{}",
+            kinds.len(),
+            problems.len(),
+            kinds.join("\n")
+        );
+    }
+
+    #[test]
+    fn nothing_clickable_overlaps_and_every_label_fits_its_place() {
+        let _ = gdi::start();
+        let c = Canvas::recording(W, H);
+        let all = targets();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                let apart =
+                    a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1;
+                assert!(apart, "{a:?} and {b:?} overlap");
+            }
+        }
+        // The labels, in their longest form, against the places made for them.
+        for label in [
+            "Open log",
+            "Copy",
+            "Hold to stop",
+            "Keep holding\u{2026}",
+            "Start Spine",
+        ] {
+            let fitting = BUTTONS
+                .iter()
+                .any(|&(_, _, width)| c.measure(label, 12.5, gdi::Face::Bold) + 16.0 <= width);
+            assert!(fitting, "{label} fits no button");
+        }
+        for (label, slot) in [("Pinned", PIN), ("Pin", PIN), ("Pop out", POPOUT)] {
+            let width = c.measure(label, 12.5, gdi::Face::Body);
+            assert!(
+                width + 2.0 <= slot.2,
+                "{label} ({width:.0}px) does not fit its place ({}px)",
+                slot.2
+            );
+        }
+        // Pin and Pop out never touch, in any state.
+        let pinned = c.measure("Pinned", 12.5, gdi::Face::Body);
+        assert!(
+            PIN.0 + 2.0 + pinned + 8.0 <= POPOUT.0 + 2.0,
+            "Pinned runs into Pop out"
         );
     }
 }

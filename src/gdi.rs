@@ -356,11 +356,24 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+/// One piece of text as drawn, for the layout check: where it starts and ends across, and the height of its line.
+#[derive(Clone, Debug)]
+pub struct Drawn {
+    pub words: String,
+    pub x0: f32,
+    pub x1: f32,
+    /// The middle of the line, and its font size.
+    pub y: f32,
+    pub size: f32,
+}
+
 /// Draws in logical pixels; `k` is the screen's scaling.
 pub struct Canvas {
     g: HANDLE,
     dc: HANDLE,
     k: f32,
+    /// Only for the layout check: every piece of text, in order.
+    log: Option<std::cell::RefCell<Vec<Drawn>>>,
 }
 
 impl Canvas {
@@ -659,6 +672,21 @@ impl Canvas {
     }
 
     fn put(&self, at: (f32, f32), words: &str, size: f32, colour: u32, face: Face, align: u32) {
+        if let Some(log) = &self.log {
+            let width = self.measure(words, size, face);
+            let x0 = match align {
+                6 => at.0 - width / 2.0,
+                2 => at.0 - width,
+                _ => at.0,
+            };
+            log.borrow_mut().push(Drawn {
+                words: words.to_string(),
+                x0,
+                x1: x0 + width,
+                y: at.1,
+                size,
+            });
+        }
         let (name, weight) = face_name(face);
         let name = wide(name);
         let units: Vec<u16> = words.encode_utf16().collect();
@@ -724,6 +752,36 @@ pub fn start() -> f32 {
     }
 }
 
+impl Canvas {
+    /// A canvas that draws on an off-screen bitmap and remembers every piece of text, so a test can check that
+    /// nothing overlaps or runs out of the window.
+    pub fn recording(w: i32, h: i32) -> Canvas {
+        // SAFETY: handles made here live as long as the test process; nothing is shared.
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, w, h);
+            SelectObject(dc, bitmap);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            let mut g: HANDLE = std::ptr::null_mut();
+            GdipCreateFromHDC(dc, &mut g);
+            Canvas {
+                g,
+                dc,
+                k: 1.0,
+                log: Some(std::cell::RefCell::new(Vec::new())),
+            }
+        }
+    }
+
+    /// The text drawn so far (empty unless made by `recording`).
+    pub fn texts(&self) -> Vec<Drawn> {
+        self.log
+            .as_ref()
+            .map_or_else(Vec::new, |l| l.borrow().clone())
+    }
+}
+
 /// Inside WM_PAINT: hands `draw` a canvas of `w` by `h` logical pixels, then shows it in one go.
 pub fn paint(window: HANDLE, w: i32, h: i32, k: f32, draw: impl FnOnce(&Canvas)) {
     let mut ps = PAINTSTRUCT {
@@ -744,7 +802,12 @@ pub fn paint(window: HANDLE, w: i32, h: i32, k: f32, draw: impl FnOnce(&Canvas))
         let mut g: HANDLE = std::ptr::null_mut();
         GdipCreateFromHDC(dc, &mut g);
         GdipSetSmoothingMode(g, 4);
-        draw(&Canvas { g, dc, k });
+        draw(&Canvas {
+            g,
+            dc,
+            k,
+            log: None,
+        });
         GdipDeleteGraphics(g);
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, 0x00CC_0020);
         SelectObject(dc, old);
