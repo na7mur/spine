@@ -402,7 +402,14 @@ pub enum Stop {
 /// Ends a started run's process tree and waits a moment for it to be gone.  Only a process Spine itself started, and
 /// only while it is still that process: a number that has since been reused is left alone.
 pub fn end_and_check(entry: &Started, now: f64) -> bool {
-    end_tree(entry.pid);
+    // The family is written down first: once the wrapper has ended on its own, nothing else could name it.
+    let before = family(entry.pid);
+    ask_politely(entry, now);
+    if alive(entry, now) {
+        end_tree(entry.pid);
+    } else {
+        sweep(entry.pid, &before);
+    }
     for _ in 0..20 {
         if !alive(entry, now) {
             return true;
@@ -410,6 +417,60 @@ pub fn end_and_check(entry: &Started, now: f64) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     !alive(entry, now)
+}
+
+/// Stop, first as a request: the wrapper is sent Ctrl+Break, passes it to the command, and gives it a few seconds to
+/// clean up before it ends it itself (check.py).  Returns once the wrapper is gone or four seconds have passed; what
+/// is left is then ended by force, as it always was.
+fn ask_politely(entry: &Started, now: f64) {
+    if !alive(entry, now) || entry.pid == 0 {
+        return;
+    }
+    let Ok(me) = std::env::current_exe() else {
+        return;
+    };
+    let sent = Command::new(me)
+        .arg("--break")
+        .arg(entry.pid.to_string())
+        .creation_flags(NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !sent {
+        return;
+    }
+    for _ in 0..40 {
+        if !alive(entry, now) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Sends Ctrl+Break to the process group `pid` leads, which shares this process's console only for a moment: it
+/// attaches to the console of `pid`, sends, and lets go.  Run as `spine --break PID`, in a process of its own, so the
+/// monitor never has a console of its own to lose.
+pub fn send_break(pid: u32) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FreeConsole() -> i32;
+        fn AttachConsole(pid: u32) -> i32;
+        fn SetConsoleCtrlHandler(handler: usize, add: i32) -> i32;
+        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    }
+    // SAFETY: plain calls with numbers only; CTRL_BREAK_EVENT is 1, and a null handler makes this process ignore Ctrl+C.
+    unsafe {
+        FreeConsole();
+        if AttachConsole(pid) == 0 {
+            return false;
+        }
+        SetConsoleCtrlHandler(0, 1);
+        let sent = GenerateConsoleCtrlEvent(1, pid) != 0;
+        std::thread::sleep(Duration::from_millis(150));
+        FreeConsole();
+        sent
+    }
 }
 
 pub enum Reserved {
@@ -801,6 +862,13 @@ pub fn end_tree(root: u32) {
     for (pid, _) in before.iter().filter(|p| p.0 != root) {
         kill(*pid, false);
     }
+    sweep(0, &before);
+}
+
+/// Whatever of a written-down family is still there (the same program under the same number), ended too; the root is
+/// never touched here, since its number may be someone else's by now.
+fn sweep(root: u32, before: &[(u32, String)]) {
+    let before: Vec<(u32, String)> = before.iter().filter(|p| p.0 != root).cloned().collect();
     for _ in 0..3 {
         std::thread::sleep(Duration::from_millis(100));
         let now = monitor_core::win::processes();

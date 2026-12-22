@@ -679,6 +679,15 @@ fn main() {
     if wanted("--self-test") {
         std::process::exit(if self_test() { 0 } else { 1 });
     }
+    // Spine's own Stop of a run starts this, to ask the run's wrapper to end (see control::end_and_check).
+    if let Some(pid) = args
+        .iter()
+        .position(|a| a == "--break")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|p| p.parse::<u32>().ok())
+    {
+        std::process::exit(if control::send_break(pid) { 0 } else { 1 });
+    }
     if wanted("--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
