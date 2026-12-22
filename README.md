@@ -2,14 +2,14 @@
 
 **Spine** is a small Windows program that watches your builds and tests. It shows, live, which step they are on, roughly how long is left, the first error with the lines around it, and what is slow or stuck. It also lets AI coding tools such as Claude find out what happened without reading whole logs.
 
-**[Download for Windows](https://github.com/na7mur/spine/releases/latest/download/Spine-Setup.exe)** · [Website](https://spine-monitor.pages.dev/) · [Release notes](https://github.com/na7mur/spine/releases/latest)
+**[Download for Windows](https://github.com/na7mur/spine/releases/latest/download/Spine-Setup.exe)** · [Website](https://nazmur.pages.dev/spine/) · [Release notes](https://github.com/na7mur/spine/releases/latest)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/windows-dark.png">
-  <img alt="Spine 0.9.0: the main window listing three tasks, a window for a running build with its steps, and a window for a failed run showing the first error" src="docs/windows-white.png">
+  <img alt="Spine 0.9.1: the main window listing three tasks, a window for a running build with its steps, and a window for a failed run showing the first error" src="docs/windows-white.png">
 </picture>
 
-Spine 0.9.0 with demo data. Light or dark follows your Windows setting.
+Spine 0.9.1 with demo data. Light or dark follows your Windows setting.
 
 ## What you get
 
