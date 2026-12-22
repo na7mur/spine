@@ -478,9 +478,17 @@ impl Monitor {
         let at = now();
         self.profiles = load_profiles(&self.paths.data);
         self.config = load_config(&self.paths.data);
-        if at - self.tidied > 3600.0 && !self.demo {
+        // Every few minutes, and at once when run logs pile up: a day of many small runs must not leave thousands of files.
+        let crowded = files(&self.paths.data.join("runs"), ".log").len() > 80;
+        if (at - self.tidied > 300.0 || (crowded && at - self.tidied > 20.0)) && !self.demo {
             self.tidied = at;
             tidy(&self.paths.data);
+            // A finished run whose log has been tidied away is no longer looked after.
+            self.runs.retain(|key, run| {
+                run.state == RunState::Running
+                    || run.ended.is_none_or(|e| at - e < 600.0)
+                    || Path::new(key).exists()
+            });
         }
         for path in self.candidates() {
             let Ok(meta) = std::fs::metadata(&path) else {
@@ -1794,6 +1802,39 @@ pub fn hex_of(path: &Path) -> Option<String> {
 /// A process can have written a log only if it was already running when the log was made.
 fn could_have_written(process_started: f64, log_created: f64) -> bool {
     process_started <= log_created + 2.0
+}
+
+#[cfg(test)]
+mod pile_up_tests {
+    use super::*;
+
+    fn runs_folder(data: &Path, count: usize, tag: &str) {
+        let runs = data.join("runs");
+        assert!(std::fs::create_dir_all(&runs).is_ok());
+        for n in 0..count {
+            let name = format!("check-20261222-{tag}{n:04}-{n:016x}");
+            for ending in [".log", ".err", ".done"] {
+                assert!(std::fs::write(runs.join(format!("{name}{ending}")), "x\n").is_ok());
+            }
+        }
+    }
+
+    /// W9: hundreds of runs in a row used to leave thousands of files until the hourly tidy.
+    #[test]
+    fn many_small_runs_are_tidied_without_waiting_an_hour() {
+        let data = std::env::temp_dir().join(format!("spine-pile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(std::fs::create_dir_all(&data).is_ok());
+        let mut m = Monitor::new(Paths { data: data.clone() }, false, false);
+        m.discover(); // the first look tidies
+        runs_folder(&data, 150, "1");
+        m.tidied = now() - 60.0; // tidied a minute ago: the old rule would wait nearly an hour
+        m.discover();
+        let left = files(&data.join("runs"), ".log").len();
+        assert!(left <= 40, "{left} logs left");
+        assert!(m.runs.len() <= 40, "{} runs remembered", m.runs.len());
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }
 
 #[cfg(test)]
