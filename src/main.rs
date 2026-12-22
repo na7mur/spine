@@ -103,6 +103,20 @@ fn ours(port: u16) -> bool {
     answer.contains(r#""app":"spine""#)
 }
 
+/// An update moves the program it replaces aside as spine.exe.TIME.old, because a copy that is running cannot be deleted.
+/// Once nothing runs from one, it is of no use: remove what can be removed (one still in use simply stays).
+fn remove_old_copies(folder: &std::path::Path) {
+    let Ok(list) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in list.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with("spine.exe.") && name.ends_with(".old") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Takes the data folder for this monitor, and keeps it until the process ends.  False when another monitor has it.
 fn own_data_folder(data: &std::path::Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
@@ -837,6 +851,12 @@ fn main() {
     if !demo {
         std::thread::spawn(move || update_loop(&updates));
     }
+    if let Some(folder) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+    {
+        std::thread::spawn(move || remove_old_copies(&folder));
+    }
     let started = now();
     let data_folder_shared = Arc::new(shared.lock().paths.data.clone());
     let token = Arc::new(control::write_token(&data_folder_shared));
@@ -901,6 +921,31 @@ mod tests {
         assert!(Held::take().is_none(), "the next one is turned away");
         drop(places);
         assert!(Held::take().is_some(), "places come back");
+    }
+
+    #[test]
+    fn old_copies_left_by_an_update_are_removed_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("spine-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        for name in [
+            "spine.exe.20261222022229.old",
+            "spine.exe.20261222022230-1.old",
+            "spine.exe",
+            "notes.old",
+            "update.ps1",
+        ] {
+            assert!(std::fs::write(dir.join(name), "x").is_ok());
+        }
+        remove_old_copies(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["notes.old", "spine.exe", "update.ps1"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
