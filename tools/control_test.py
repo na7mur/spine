@@ -281,6 +281,21 @@ def main():
     check(not err and said["ok"], "a raw command runs in a folder that allows it")
     said, _ = c.call("run_wait", run=said["run"], seconds=60)
     check(said["state"] == "passed", "and passes")
+    # Stop asks first: a command that cleans up when asked to end gets to, and is then reported as stopped.
+    marker = work / "cleaned-up"
+    gentle = ("import signal, sys, time, pathlib\n"
+              "def bye(*a):\n    pathlib.Path(sys.argv[1]).write_text('cleaned')\n    sys.exit(0)\n"
+              "signal.signal(signal.SIGBREAK, bye)\nprint('ready', flush=True)\n"
+              f"time.sleep(120)  # {TAG}gentle\n")
+    said, err = c.call("run_start", folder=str(PROJ), command=[sys.executable, "-c", gentle, str(marker)], window=False)
+    check(not err and said["ok"], "a command that handles Ctrl+Break starts")
+    gentle_run = said["run"]
+    time.sleep(3)
+    said, _ = c.call("run_stop", run=gentle_run)
+    check(said["ok"] and said["result"] == "stopped" and c.took < 6, f"it is stopped in {c.took:.1f}s")
+    check(marker.exists(), "and it was asked first: it cleaned up before it ended")
+    said, _ = c.call("run_wait", run=gentle_run, seconds=10)
+    check(said["state"] == "cancelled", "a stopped run still reads as cancelled")
     cli("--disallow", str(PROJ))
     said, err = c.call("run_start", folder=str(PROJ), profile="full", window=False)
     check(err and said["error"] == "folder_not_allowed", "taking the folder off the list takes effect at once")

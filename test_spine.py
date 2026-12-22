@@ -609,6 +609,61 @@ class CannotWrite(unittest.TestCase):
         self.assertIn("[check] exit 127", next((check.DATA / "runs").glob("*.log")).read_text("utf-8"))
 
 
+class StopGently(unittest.TestCase):
+    """Spine's Stop asks a run to end (Ctrl+Break) before it is forced to (extra for 0.9.1)."""
+
+    def run_and_break(self, script, grace="3"):
+        import signal
+        import subprocess
+        work = Path(tempfile.mkdtemp())
+        marker = work / "cleaned"
+        (work / "job.py").write_text(script, "utf-8")
+        env = dict(os.environ, SPINE_DATA=str(work / "data"), SPINE_RUN_ID="0123456789abcdef", SPINE_NO_START="1",
+                   SPINE_STOP_GRACE=grace)
+        wrapper = subprocess.Popen([sys.executable, str(Path(__file__).with_name("check.py")), "run", "--in", str(work),
+                                    "--", sys.executable, "job.py", str(marker)], env=env, cwd=work,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                   creationflags=0x00000200)               # its own group, this console, like Spine's
+        log = None
+        for _ in range(100):
+            time.sleep(0.2)
+            found = list((work / "data" / "runs").glob("*.log"))
+            if found and "ready" in found[0].read_text("utf-8", "replace"):
+                log = found[0]
+                break
+        if log is None:
+            wrapper.kill()
+            self.skipTest("the job did not start")
+        began = time.monotonic()
+        try:
+            os.kill(wrapper.pid, signal.CTRL_BREAK_EVENT)
+        except OSError:
+            wrapper.kill()
+            self.skipTest("no console to send Ctrl+Break on")
+        out, _ = wrapper.communicate(timeout=60)
+        return wrapper.returncode, time.monotonic() - began, marker, log.read_text("utf-8", "replace"), out
+
+    def test_a_command_that_cleans_up_on_ctrl_break_gets_to(self):
+        code, took, marker, log, out = self.run_and_break(
+            "import signal, sys, time, pathlib\n"
+            "def bye(*a):\n    pathlib.Path(sys.argv[1]).write_text('cleaned')\n    sys.exit(0)\n"
+            "signal.signal(signal.SIGBREAK, bye)\nprint('ready', flush=True)\n"
+            "while True:\n    time.sleep(0.1)\n")
+        self.assertTrue(marker.exists(), "the command was ended before it could clean up")
+        self.assertEqual(code, 1, "a stopped run is never a pass, even when the command exited 0")
+        self.assertIn("[check] exit", log)
+        self.assertLess(took, 6)
+
+    def test_a_command_that_ignores_it_is_ended_after_the_grace(self):
+        code, took, marker, log, out = self.run_and_break(
+            "import signal, time\nsignal.signal(signal.SIGBREAK, signal.SIG_IGN)\nprint('ready', flush=True)\n"
+            "while True:\n    time.sleep(0.1)\n", grace="1")
+        self.assertFalse(marker.exists())
+        self.assertEqual(code, 1)
+        self.assertIn("[check] exit", log)
+        self.assertLess(took, 10)
+
+
 class Versions(unittest.TestCase):
     def test_every_file_names_the_same_version(self):
         root = Path(__file__).resolve().parent
