@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -124,11 +125,29 @@ def main():
             logfile = data / "runs" / f"{name}.log"
             subprocess.run([ps, "-NoProfile", "-Command", f"& '{PY}' -m pytest -p no:cacheprovider {test} > '{logfile}' 2>&1"],
                            cwd=project, env=env, capture_output=True, timeout=120)
+        # The same output as UTF-8 beside each, so the two can be compared.  What is checked is how the log is READ (the
+        # summary line and the failed test, whatever the encoding), not the final verdict: a log with no end marker
+        # only gets one once no build tool is running anywhere on the PC (any pytest, cargo or npm of anyone), so on a
+        # busy machine it can stay "running" for as long as that lasts, which says nothing about the encoding.
+        for name, test, _ in names:
+            plain = data / "runs" / f"{name}-utf8.log"
+            with open(plain, "wb") as out:
+                subprocess.run([PY, "-m", "pytest", "-p", "no:cacheprovider", test], cwd=project, env=env, stdout=out,
+                               stderr=subprocess.STDOUT, timeout=120)
+        time.sleep(12)
+
+        def read_of(log_name):
+            found = [r for r in get("/runs") if r["log"].endswith(log_name)]
+            if not found:
+                return None
+            view = get("/view?run=" + urllib.parse.quote(found[0]["id"]))["run"]
+            return view["details"]["summaries"], view["failed_tests"]
+
         for name, test, want in names:
             head = (data / "runs" / f"{name}.log").read_bytes()[:2]
-            # a log with no marker is judged once it has been quiet for two minutes
-            seen = settled(lambda r, n=name: r["log"].endswith(f"{n}.log"), tries=400)
-            report(head == b"\xff\xfe" and seen == want, f"utf16-{name}: bom={head!r}, state={seen} (want {want})")
+            wide, narrow = read_of(f"{name}.log"), read_of(f"{name}-utf8.log")
+            report(head == b"\xff\xfe" and wide is not None and wide == narrow and bool(wide[0]),
+                   f"utf16-{name}: bom={head!r}, read as {wide} (the UTF-8 copy reads {narrow})")
         # --- check 6: a second Spine on the same data folder; SPINE_PORT=0 is not a port ----------------------
         second = subprocess.Popen([exe, "--background", "--quiet"], env=env)
         try:
