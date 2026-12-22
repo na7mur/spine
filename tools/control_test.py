@@ -28,6 +28,9 @@ PROJ = work / "proj"
 OTHER = work / "other"
 ENV = dict(os.environ, SPINE_PORT=PORT, SPINE_DATA=str(DATA))
 ENV.pop("SPINE_DEMO", None)
+# Spine also looks for logs in Claude's scratch folders under LOCALAPPDATA: a test monitor must not see anyone else's.
+(Path(DATA).parent / "localappdata").mkdir(parents=True, exist_ok=True)
+ENV["LOCALAPPDATA"] = str(Path(DATA).parent / "localappdata")
 failures: list[str] = []
 
 

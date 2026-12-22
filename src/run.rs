@@ -501,6 +501,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_clock_jump_does_not_change_how_long_a_log_was_quiet() {
+        let mut s = Scratch::new("clockjump");
+        s.out("preparation\n");
+        s.read();
+        s.out("more output\n");
+        s.at = text::now();
+        s.read();
+        let steady = s.run.silence(text::now());
+        assert!(steady < 5.0, "just grew: {steady}");
+        // The PC's clock jumps a day forward, then a day back: the log was not quiet for a day, nor is it from the future.
+        let day = 86_400.0;
+        assert!(s.run.silence(text::now() + day) < 5.0, "forward jump");
+        assert!(s.run.silence(text::now() - day) < 5.0, "backward jump");
+        // Before the first look only the wall clock exists, and a quiet log is then judged by it.
+        s.run.pretend_quiet(300.0);
+        assert!(s.run.silence(text::now()) >= 299.0);
+    }
+
+    #[test]
     fn live_growth_is_never_aged_by_an_old_file_time() {
         let mut s = Scratch::new("growth");
         s.out("preparation\n");
