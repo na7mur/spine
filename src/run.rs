@@ -37,6 +37,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_rust_log_is_called_rust() {
+        // W7: any line starting "error:" used to be shown as "Rust did not compile".
+        let plain = fed(&["error: auth failed for user bob"]).diagnose().0;
+        assert!(!plain.contains("Rust"), "{plain}");
+        assert!(plain.contains("auth failed"), "{plain}");
+        for rust in [
+            vec!["error[E0308]: mismatched types"],
+            vec!["error: expected one of `;`", " --> src/main.rs:3:5"],
+            vec![
+                "   Compiling serde v1.0.0",
+                "error: could not compile `app`",
+            ],
+        ] {
+            let why = fed(&rust).diagnose().0;
+            assert!(why.starts_with("Rust did not compile"), "{rust:?}: {why}");
+        }
+    }
+
+    #[test]
     fn another_tools_words_do_not_interrupt_a_build_with_steps() {
         let run = fed(&["=== Building ===", "fatal: not a git repository"]);
         assert!(run.pending.iter().all(|p| p.severity == "warning"));
@@ -1862,7 +1881,13 @@ impl Run {
         };
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         let tests_bad = !self.failed_tests.is_empty() || self.bad > 0;
-        if let Some(what) = group(re!(r"(?m)^error(\[E\d+\])?: (.+)"), 2) {
+        // Only a log with Rust's own marks is called Rust: a plain "error:" line belongs to any program.
+        let rust = self.crates > 0
+            || re!(
+                r"(?m)^error\[E\d+\]|^\s*--> \S+:\d+|^error: (?:could not compile|aborting due to)"
+            )
+            .is_match(&everything);
+        if let Some(what) = group(re!(r"(?m)^error(\[E\d+\])?: (.+)"), 2).filter(|_| rust) {
             let at = group(re!(r"--> (\S+:\d+)"), 1)
                 .map(|w| format!(" ({w})"))
                 .unwrap_or_default();
@@ -1895,13 +1920,14 @@ impl Run {
                 "Close the app if it is open, then rebuild.",
             );
         }
-        if let Some(first) = self
-            .errors
-            .iter()
-            .find(|e| re!(GENERIC).is_match(e) || self.own_pattern(e))
-        {
+        if let Some(first) = self.errors.iter().find(|e| {
+            re!(GENERIC).is_match(e) || re!(r"^error: ").is_match(e) || self.own_pattern(e)
+        }) {
             return (
-                format!("Error: {}", cut(first.trim(), 160)),
+                match first.trim().strip_prefix("error: ") {
+                    Some(plain) => format!("An error line: {}", cut(plain, 160)),
+                    None => format!("Error: {}", cut(first.trim(), 160)),
+                },
                 "Fix that and run it again.".into(),
             );
         }
