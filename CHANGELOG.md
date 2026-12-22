@@ -2,6 +2,20 @@
 
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
+## 0.9.1
+**In short:** fixes from a harsh check of 0.8.1: your build always runs, other programs cannot lock Spine out, damaged history is kept, and passwords a build printed are hidden on Spine's local page.
+
+What changed:
+- **Your build runs even if Spine cannot write its log** (full disk, locked folder, antivirus), and keeps its own exit code. A typo or missing program now says "Could not start: name: program not found" at once, instead of a Python error and a false "crashed" report.
+- **Slow connections cannot lock Spine out.** A request has one overall deadline, streams and waits are limited, and the last places are kept for the health check and Stop.
+- **A damaged or briefly locked history file is kept, not wiped.** Step times, slowness history and resume data that cannot be read are moved to a `.bad-TIME` copy (three kept) or left alone until they can be read. Files are flushed before they replace the old one.
+- **Passwords, keys and tokens a build printed are hidden** on the local web page, in every answer, in the live stream and in the incident files. Other websites cannot show Spine's page in a frame or call its routes from a browser.
+- **Stop asks first.** When Claude stops a run Spine started, the run's wrapper gets Ctrl+Break and passes it on; a command that cleans up on it gets a few seconds to, and is then ended as before. A stopped run is never a pass.
+- **Windows come back where you left them**, on any monitor (the main window too), inside that monitor's usable area, and task windows on a small screen step aside instead of piling up.
+- **Updates:** a tag such as `v1.0.0-rc1` no longer stops updating, used installers are removed, a failed check says why in plain words (rate limit, no internet), and a build that starts during the download is respected. Old program copies left by an update are removed.
+- **Smaller fixes:** a plain `error:` line is no longer called a Rust error; a 150 MB log no longer needs hundreds of MB after the run; hundreds of runs in a row no longer pile up files, memory and CPU; vitest, dotnet, maven and go failure lines count when a command exits 0; a hand-edited watch list without a last line break still works; the uninstall question says that Claude's allowed folders are always forgotten.
+- **Not changed, on purpose:** a connected Claude can still follow any local `.log`, `.err` or `.out` file (now written down in SECURITY.md). Reading routes still need no token, because asking for one would break an older window, connector or `check.py` during an update. A guard that restarts Spine after a crash with nothing open is left for a later version.
+
 ## 0.9.0
 **In short:** Spine has a new, plainer look in its windows and web page, and four small fixes.
 
