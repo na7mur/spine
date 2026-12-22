@@ -87,11 +87,26 @@ Type: files; Name: "{app}\connected.txt"
 var
   WindowWasOpen: Boolean;
 
-function IsRunning: Boolean;
+// Looks for (and with Kill, ends) only the Spine that is installed here, found by its file's whole path.  Another copy of
+// spine.exe, a portable one or a build on its way, has the same name and is none of the installer's business.
+function InstalledSpine(Kill: Boolean): Boolean;
 var
   Code: Integer;
+  Script, Path: String;
 begin
-  Result := Exec(ExpandConstant('{cmd}'), '/c tasklist /nh /fi "imagename eq spine.exe" | find /i "spine.exe"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Path := ExpandConstant('{tmp}\spine-installed.ps1');
+  Script := '$exe = ''' + ExpandConstant('{app}\spine.exe') + '''' + #13#10 +
+    '$p = @(Get-CimInstance Win32_Process -Filter "Name=''spine.exe''" | Where-Object { $_.ExecutablePath -ieq $exe })' + #13#10;
+  if Kill then
+    Script := Script + '$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10;
+  Script := Script + 'if ($p.Count -gt 0) { exit 0 } else { exit 1 }' + #13#10;
+  Result := SaveStringToFile(Path, Script, False) and
+    Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Path + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function IsRunning: Boolean;
+begin
+  Result := InstalledSpine(False);
 end;
 
 // Asks Spine to quit.  A copy that does not is left running: the rename below still lets the install finish,
@@ -246,7 +261,7 @@ begin
   // Removing the program: a copy that still will not quit is ended, or its file would stay behind.
   if IsRunning then
   begin
-    Exec(ExpandConstant('{cmd}'), '/c taskkill /f /im spine.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    InstalledSpine(True);
     Sleep(500);
   end;
   Result := True;
@@ -263,7 +278,7 @@ begin
   begin
     if not FileExists(Exe) or DeleteFile(Exe) then
       break;
-    Exec(ExpandConstant('{cmd}'), '/c taskkill /f /im spine.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    InstalledSpine(True);
     Sleep(300);
   end;
   DelTree(Exe + '*.old', False, True, False);

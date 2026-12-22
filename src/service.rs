@@ -75,6 +75,57 @@ pub struct Config {
     pub silent_updates: bool,
 }
 
+/// The profile for a log: of those whose folder is in its path, the most specific (longest) one; a tie goes to the first.
+fn pick_profile<'a>(profiles: &'a [Profile], path_lowercase: &str) -> Option<&'a Profile> {
+    let mut best: Option<&Profile> = None;
+    for p in profiles {
+        if !p.folder.is_empty()
+            && path_lowercase.contains(&p.folder)
+            && best.is_none_or(|b| p.folder.len() > b.folder.len())
+        {
+            best = Some(p);
+        }
+    }
+    best
+}
+
+fn apply_profile(run: &mut Run, profile: Option<&Profile>) {
+    match profile {
+        Some(p) => {
+            run.project = Some(p.name.clone());
+            run.extra = p.errors.clone();
+            run.plan = p.steps.clone();
+            run.junit_file = p.junit.clone();
+        }
+        None => {
+            run.project = None;
+            run.extra.clear();
+            run.plan.clear();
+            run.junit_file = None;
+        }
+    }
+}
+
+/// The start of a log as plain bytes to look for markers in: a UTF-16 file (Windows PowerShell's) is read as it is written.
+fn marker_text(head: &[u8]) -> Vec<u8> {
+    let big = match head.get(..2) {
+        Some([0xFF, 0xFE]) => false,
+        Some([0xFE, 0xFF]) => true,
+        _ => return head.to_vec(),
+    };
+    head[2..]
+        .chunks_exact(2)
+        .map(|p| {
+            let (high, low) = if big { (p[0], p[1]) } else { (p[1], p[0]) };
+            if high == 0 {
+                low
+            } else {
+                b'?'
+            }
+        })
+        .collect()
+}
+
 fn load_config(data: &Path) -> Config {
     let v: Value = read_text(&data.join("config.json"))
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -206,6 +257,8 @@ struct Github {
     typed: Option<String>,
     shown: Option<Value>,
     reported: Vec<String>,
+    /// Counts each time a run is picked, even the same one again: a late answer for an earlier pick is dropped.
+    picked: u64,
 }
 
 pub struct Monitor {
@@ -401,11 +454,14 @@ impl Monitor {
             }
             let mut head = vec![];
             if std::fs::File::open(path)
-                .and_then(|f| f.take(6000).read_to_end(&mut head))
+                .and_then(|f| f.take(12_000).read_to_end(&mut head))
                 .is_ok()
-                && MARKERS
-                    .iter()
-                    .any(|m| head.windows(m.len()).any(|w| w == m.as_bytes()))
+                && {
+                    let head = marker_text(&head);
+                    MARKERS
+                        .iter()
+                        .any(|m| head.windows(m.len()).any(|w| w == m.as_bytes()))
+                }
             {
                 found.push(path.clone());
             }
@@ -436,6 +492,11 @@ impl Monitor {
             let old = self.runs.get(&key);
             if old.is_some_and(|o| (o.created - created).abs() < 2.0 && meta.len() >= o.out.offset)
             {
+                // A profile added or changed while the run is open applies to what it writes from now on.
+                let chosen = pick_profile(&self.profiles, &key.to_lowercase()).cloned();
+                if let Some(run) = self.runs.get_mut(&key) {
+                    apply_profile(run, chosen.as_ref());
+                }
                 continue;
             }
             if at - changed > 48.0 * 3600.0 {
@@ -452,16 +513,10 @@ impl Monitor {
             }
             let mut run = Run::new(&path, Some(created));
             run.quiet = at - changed > 600.0;
-            let low = key.to_lowercase();
-            if let Some(p) = self
-                .profiles
-                .iter()
-                .find(|p| !p.folder.is_empty() && low.contains(&p.folder))
-            {
-                run.project = Some(p.name.clone());
-                run.extra = p.errors.clone();
-                run.plan = p.steps.clone();
-                run.junit_file = p.junit.clone();
+            apply_profile(&mut run, pick_profile(&self.profiles, &key.to_lowercase()));
+            // Two logs of the same name started in the same second would share an id: the second takes the folder's mark.
+            if self.runs.iter().any(|(k, r)| *k != key && r.id == run.id) {
+                run.id = format!("{}-{:04x}", run.id, crate::control::fnv(&key) & 0xffff);
             }
             self.runs.insert(key, run);
         }
@@ -547,8 +602,21 @@ impl Monitor {
                 .filter(|c| *c != '-' && *c != ':')
                 .map(|c| if c == 'T' { '-' } else { c })
                 .collect();
+            // Two runs ending in the same second keep their own summaries.
+            let own: String = run
+                .id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .take(60)
+                .collect();
             let _ = std::fs::write(
-                folder.join(format!("{name}.txt")),
+                folder.join(format!("{name}-{own}.txt")),
                 clean_names(&run.summary_text()),
             );
         }
@@ -630,7 +698,7 @@ impl Monitor {
             // A receipt on disk is read on the next look; it must not be pre-empted here.
             if run.state != RunState::Running
                 || !over
-                || (run.receipted && run.path.with_extension("done").exists())
+                || (run.receipted && run.receipt_ready() && silent < 900.0)
             {
                 continue;
             }
@@ -1364,12 +1432,30 @@ impl Monitor {
     }
 
     pub fn open_file(&mut self, what: &str, run_id: &str) -> bool {
+        // An id that is asked for and not here is not the one being shown: nothing is opened in its place.
         let key = self
             .runs
             .iter()
             .find(|(_, r)| r.id == run_id)
             .map(|(k, _)| k.clone())
-            .or_else(|| self.shown());
+            .or_else(|| run_id.is_empty().then(|| self.shown()).flatten());
+        let saved_log = (key.is_none()
+            && !run_id.is_empty()
+            && run_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)))
+        .then(|| {
+            read_text(
+                &self
+                    .paths
+                    .data
+                    .join("saved-runs")
+                    .join(format!("{run_id}.json")),
+            )
+        })
+        .flatten()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["log"].as_str().map(PathBuf::from));
         let run = key.and_then(|k| self.runs.get(&k));
         let path = if what == "slow" {
             let path = self.paths.data.join("slow-report.md");
@@ -1378,7 +1464,7 @@ impl Monitor {
             }
             Some(path)
         } else {
-            run.map(|r| r.path.clone())
+            run.map(|r| r.path.clone()).or(saved_log)
         };
         match path.filter(|p| p.exists()) {
             Some(p) => Command::new("notepad.exe").arg(p).spawn().is_ok(),
@@ -1387,6 +1473,7 @@ impl Monitor {
     }
 
     pub fn follow(&mut self, number: &str) {
+        self.github.picked += 1;
         self.github.typed = (!number.is_empty()).then(|| number.to_string());
         self.github.shown = self.github.typed.as_ref().map(|n| json!({"id": n}));
     }
@@ -1406,16 +1493,19 @@ pub fn github_loop(shared: Arc<Shared>) {
     let mut next_list = 0.0;
     let mut next_view = 0.0;
     let mut running: Option<String> = None;
-    let mut typed_before: Option<String> = None;
+    let mut typed_before: (Option<String>, u64) = (None, 0);
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let repo = shared.lock().config.github_repo.clone();
         if repo.is_empty() {
             continue;
         }
-        let typed = shared.lock().github.typed.clone();
-        if typed != typed_before {
-            typed_before = typed.clone();
+        let (typed, picked) = {
+            let m = shared.lock();
+            (m.github.typed.clone(), m.github.picked)
+        };
+        if (typed.clone(), picked) != typed_before {
+            typed_before = (typed.clone(), picked);
             next_view = 0.0;
         }
         if typed.is_none() && now() >= next_list {
@@ -1428,7 +1518,7 @@ pub fn github_loop(shared: Arc<Shared>) {
                 "--limit",
                 "8",
                 "--json",
-                "databaseId,status,conclusion,displayTitle,updatedAt,url",
+                "databaseId,attempt,status,conclusion,displayTitle,updatedAt,url",
             ]);
             let list = list
                 .as_ref()
@@ -1460,7 +1550,7 @@ pub fn github_loop(shared: Arc<Shared>) {
             "--repo",
             &repo,
             "--json",
-            "displayTitle,status,conclusion,jobs",
+            "displayTitle,status,conclusion,jobs,attempt",
         ]);
         let done = found.as_ref().is_some_and(|f| f["status"] == "completed");
         let shown = match found {
@@ -1470,10 +1560,19 @@ pub fn github_loop(shared: Arc<Shared>) {
             }
             _ => json!({"id": number, "error": "Could not read the run (is gh signed in?)."}),
         };
-        shared.lock().github.shown = Some(shown);
+        {
+            let mut m = shared.lock();
+            // The answer was slow: if something else was picked meanwhile, it is not for the card any more.
+            if m.github.typed != typed || m.github.picked != picked || m.config.github_repo != repo
+            {
+                continue;
+            }
+            m.github.shown = Some(shown);
+        }
         shared.push();
         if done {
-            next_view = f64::MAX;
+            // A run followed by hand is looked at again now and then: it may be run again, and fail this time.
+            next_view = now() + 300.0;
             if typed.is_none() {
                 running = None;
                 next_view = 0.0;
@@ -1488,6 +1587,13 @@ fn report_failures(shared: &Arc<Shared>, repo: &str, list: &[Value]) {
         let Some(id) = r["databaseId"].as_u64().map(|i| format!("gh-{i}")) else {
             continue;
         };
+        // A run tried again is a new attempt with its own failure.
+        let attempt = r["attempt"].as_u64().unwrap_or(1).max(1);
+        let id = if attempt > 1 {
+            format!("{id}-{attempt}")
+        } else {
+            id
+        };
         let recent = r["updatedAt"].as_str().is_some_and(|t| {
             // GitHub gives UTC; compare against the UTC clock.
             let cutoff = now() - 3.0 * 3600.0;
@@ -1501,9 +1607,22 @@ fn report_failures(shared: &Arc<Shared>, repo: &str, list: &[Value]) {
         if !recent || known {
             continue;
         }
-        let number = id.trim_start_matches("gh-").to_string();
-        let jobs =
-            gh(&["run", "view", &number, "--repo", repo, "--json", "jobs"]).unwrap_or_default();
+        let number = r["databaseId"]
+            .as_u64()
+            .map_or(String::new(), |i| i.to_string());
+        let attempt_text = attempt.to_string();
+        let jobs = gh(&[
+            "run",
+            "view",
+            &number,
+            "--repo",
+            repo,
+            "--attempt",
+            &attempt_text,
+            "--json",
+            "jobs",
+        ])
+        .unwrap_or_default();
         let step = jobs["jobs"]
             .as_array()
             .into_iter()
@@ -1753,5 +1872,42 @@ mod reopen_tests {
         m.read_logs();
         assert_eq!(state(&m), Some((RunState::Passed, true)));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_most_specific_profile_wins_in_either_order() {
+        let make = |name: &str, folder: &str| Profile {
+            name: name.into(),
+            folder: folder.into(),
+            ..Default::default()
+        };
+        let log = "c:\\work\\app-b\\build.log";
+        for list in [
+            vec![make("a", "app"), make("b", "app-b")],
+            vec![make("b", "app-b"), make("a", "app")],
+        ] {
+            assert_eq!(pick_profile(&list, log).map(|p| p.name.as_str()), Some("b"));
+        }
+        assert_eq!(
+            pick_profile(&[make("a", "app"), make("c", "app")], log).map(|p| p.name.as_str()),
+            Some("a")
+        );
+        assert!(pick_profile(&[make("x", "")], log).is_none());
+    }
+
+    #[test]
+    fn a_powershell_log_is_found_by_its_words() {
+        let wide: Vec<u8> = "\u{feff}test session starts\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let plain = marker_text(&wide);
+        assert!(
+            MARKERS
+                .iter()
+                .any(|m| plain.windows(m.len()).any(|w| w == m.as_bytes())),
+            "{}",
+            String::from_utf8_lossy(&plain)
+        );
     }
 }
