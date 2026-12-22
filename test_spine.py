@@ -491,6 +491,32 @@ class CannotWrite(unittest.TestCase):
             slowness.save = real
 
 
+    def test_a_command_that_cannot_start_says_so_in_plain_words(self):                                # W2
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check.run_watched(self.folder, ["definitely_not_a_program_xyz", "--flag"], "typo")
+        self.assertEqual(code, 1)
+        self.assertIn("Could not start: definitely_not_a_program_xyz: program not found", out.getvalue())
+        self.assertNotIn("Traceback", out.getvalue())
+        log = next((check.DATA / "runs").glob("*.log")).read_text("utf-8")
+        self.assertIn("[check] exit 127", log)
+        self.assertEqual(check.checkpoints()[next(iter(check.checkpoints()))]["exit"], 127)
+
+    def test_a_folder_that_is_not_a_folder_is_not_a_crash(self):                                      # W2
+        import contextlib
+        import io
+        not_a_folder = Path(self.folder, "plain.txt")
+        not_a_folder.write_text("x", "utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check.run_watched(str(not_a_folder), [sys.executable, "-c", "print(1)"], "bad folder")
+        self.assertEqual(code, 1)
+        self.assertIn("Could not start:", out.getvalue())
+        self.assertIn("[check] exit 127", next((check.DATA / "runs").glob("*.log")).read_text("utf-8"))
+
+
 class Versions(unittest.TestCase):
     def test_every_file_names_the_same_version(self):
         root = Path(__file__).resolve().parent
