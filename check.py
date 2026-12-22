@@ -388,7 +388,10 @@ class FileLock:
 
 
 def save_checkpoint(key: str, entry: dict):
-    DATA.mkdir(parents=True, exist_ok=True)
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return                                      # losing resume data must not change the run's outcome
     spare = DATA / f"checkpoints.{os.getpid()}.tmp"
     with FileLock(DATA / "checkpoints.lock"):
         saved = checkpoints()
@@ -832,12 +835,48 @@ def kill_with_me(child: subprocess.Popen):
         return None
 
 
+def child_env(done: list[str] | None) -> dict:
+    return {**{k: v for k, v in os.environ.items() if k not in ("SPINE_RUN_ID", "SPINE_NO_START")},
+            "PYTHONUNBUFFERED": "1", "SPINE_DONE": ";".join(done or [])}
+
+
+def run_unwatched(folder: str, command: list[str] | str, done: list[str] | None) -> int:
+    """Spine cannot keep a log (disk full, folder locked, antivirus): the user's command still runs, and its own exit
+    code is what counts.  Its output goes to this console instead."""
+    print("Spine could not write its log; running without it.", flush=True)
+    shell = isinstance(command, str)
+    args = command if shell else [shutil.which(command[0]) or command[0], *command[1:]]
+    try:
+        code = subprocess.Popen(args, shell=shell, cwd=folder, env=child_env(done)).wait()
+    except OSError as problem:
+        print(f"Could not start: {could_not_start(command, problem)}")
+        return 1
+    print(f"exit {code}")
+    return 1 if code else 0
+
+
+def could_not_start(command: list[str] | str, problem: OSError) -> str:
+    """One plain line for a command that never began, instead of a Python traceback."""
+    first = (command.split() or [""])[0] if isinstance(command, str) else command[0]
+    program = Path(first.strip('"')).name or first
+    if isinstance(problem, FileNotFoundError) or getattr(problem, "winerror", 0) == 2:
+        return f"{program}: program not found"
+    if isinstance(problem, NotADirectoryError) or getattr(problem, "winerror", 0) in (267, 206):
+        return f"{program}: the folder to run in is not a folder, or its path is too long"
+    if isinstance(problem, PermissionError):
+        return f"{program}: not allowed to start it"
+    return f"{program}: {problem.strerror or problem}"
+
+
 def run_watched(folder: str, command: list[str] | str, name: str = "", done: list[str] | None = None,
                 key: str = "", profile: str = "", verify: str = "",
                 partial: str = "", more: bool = False, sticky: str = "",
                 pending: bool = False, title: str = "") -> int:
     """The command's output goes to a log the monitor follows; the caller only gets the outcome."""
-    (DATA / "runs").mkdir(parents=True, exist_ok=True)
+    try:
+        (DATA / "runs").mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return run_unwatched(folder, command, done)
     # Spine, starting a run for Claude, names it first so the number is known before anything has been written.
     wanted = os.environ.get("SPINE_RUN_ID", "")
     by_spine = bool(wanted)                          # Spine can end this run from outside: nothing may outlive it
@@ -857,7 +896,16 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     if original:                                    # keep the full command, not the narrowed one
         entry["command"] = original
     save_checkpoint(key, entry)
-    with open(log, "xb") as out, open(log.with_suffix(".err"), "wb") as err:
+    try:
+        out = open(log, "xb")
+        try:
+            err = open(log.with_suffix(".err"), "wb")
+        except OSError:
+            out.close()
+            raise
+    except OSError:
+        return run_unwatched(folder, command, done)
+    with out, err:
         # With a receipt promised, nothing the command prints can end the run early: only its real exit does.
         session = re.sub(r"[^\w-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID", ""))[:80]
         mine = f"[check] session {session}\n" if session else ""
@@ -872,8 +920,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         args = command if shell else [shutil.which(command[0]) or command[0], *command[1:]]
         child = subprocess.Popen(args, shell=shell, cwd=folder, stdout=out, stderr=err,
                                  creationflags=NO_WINDOW if by_spine else 0,
-                                 env={**{k: v for k, v in os.environ.items() if k not in ("SPINE_RUN_ID", "SPINE_NO_START")},
-                                      "PYTHONUNBUFFERED": "1", "SPINE_DONE": ";".join(done or [])})
+                                 env=child_env(done))
         held = kill_with_me(child) if by_spine else None
         print(f"watching: {log}", flush=True)
         code = child.wait()
@@ -883,11 +930,14 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     shown = command if isinstance(command, str) else subprocess.list2cmdline(command)
     wrong = "" if code else doubt(log, shown)
     unproven = "" if code else (wrong or partial)
-    slowness.save(log.with_suffix(".done"), {"exit": code, "out": log.stat().st_size,
-                                              "err": log.with_suffix(".err").stat().st_size, "ms": took,
-                                              "doubt": unproven})
-    with open(log, "ab") as out:
-        out.write(f"\n[check] exit {code}\n".encode())
+    try:
+        slowness.save(log.with_suffix(".done"), {"exit": code, "out": log.stat().st_size,
+                                                  "err": log.with_suffix(".err").stat().st_size, "ms": took,
+                                                  "doubt": unproven})
+        with open(log, "ab") as out:
+            out.write(f"\n[check] exit {code}\n".encode())
+    except OSError:
+        pass                                        # Spine's own trouble never changes how the command ended
     steps, failures = reached(log)
     # Asked before anything is recorded: the monitor reads more than this script does.
     seen = from_monitor(log.name) or {}
