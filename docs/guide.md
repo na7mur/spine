@@ -65,11 +65,6 @@ Done: build finished
 
 ## Updates
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="updates-dark.svg">
-  <img alt="Spine asks GitHub for the latest release, tells you, and installs only when you press" src="updates-light.svg" width="100%">
-</picture>
-
 The window has a **Check for updates** button. An installed Spine also looks by itself: a minute after it starts,
 then every few hours, it asks GitHub for the latest release. When there is a newer one it says so and installs it only
 when you press. Nothing about your PC is sent. In `%LOCALAPPDATA%\Spine\config.json`, `{"auto_update": false}` stops
