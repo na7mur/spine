@@ -456,6 +456,70 @@ class PlainTitle(unittest.TestCase):
         self.assertEqual(check.plain_title(root, ["a"], "Nightly"), "Nightly")
 
 
+class Damaged(unittest.TestCase):
+    """A history or resume file that cannot be read is kept, never silently replaced (harsh check W4)."""
+
+    def setUp(self):
+        check.DATA = Path(tempfile.mkdtemp())
+        self.folder = tempfile.mkdtemp()
+
+    def test_a_damaged_checkpoint_file_is_kept_whole(self):
+        for n, garbage in enumerate(("", "{\"a\": ", "[1, 2]", "garbage")):
+            check.DATA = Path(tempfile.mkdtemp())
+            (check.DATA / "checkpoints.json").write_text(garbage, "utf-8")
+            check.save_checkpoint("k", {"exit": 1})
+            kept = list(check.DATA.glob("checkpoints.bad-*.json"))
+            self.assertEqual([p.read_text("utf-8") for p in kept], [garbage], repr(garbage))
+            self.assertEqual(list(check.checkpoints()), ["k"])
+
+    def test_a_checkpoint_file_that_cannot_be_read_is_not_overwritten(self):
+        (check.DATA / "checkpoints.json").write_text(json.dumps({"old": {"exit": 1}}), "utf-8")
+        real = Path.read_text
+        def locked(self, *args, **kwargs):
+            if self.name == "checkpoints.json":
+                raise PermissionError("held by another program")
+            return real(self, *args, **kwargs)
+        Path.read_text = locked
+        try:
+            check.save_checkpoint("new", {"exit": 0})
+        finally:
+            Path.read_text = real
+        self.assertEqual(list(json.loads((check.DATA / "checkpoints.json").read_text("utf-8"))), ["old"])
+
+    def test_damaged_timing_history_is_kept_and_a_locked_one_is_left_alone(self):
+        folder = check.DATA / "slowness"
+        folder.mkdir()
+        for name in ("history.json", "names.json"):
+            (folder / name).write_text("{cut off", "utf-8")
+        log = check.DATA / "x.log"
+        log.write_text("[time] build: 0:01\n", "utf-8")
+        slowness.report(check.DATA, "0123456789abcdef", "key", log, 1000, 0)
+        self.assertEqual([p.read_text("utf-8") for p in folder.glob("history.bad-*.json")], ["{cut off"])
+        self.assertEqual([p.read_text("utf-8") for p in folder.glob("names.bad-*.json")], ["{cut off"])
+        self.assertIn("key", json.loads((folder / "history.json").read_text("utf-8")))
+        before = (folder / "history.json").read_text("utf-8")
+        real = Path.read_text
+        def locked(self, *args, **kwargs):
+            if self.name == "history.json":
+                raise PermissionError("held by another program")
+            return real(self, *args, **kwargs)
+        Path.read_text = locked
+        try:
+            with self.assertRaises(OSError):
+                slowness.report(check.DATA, "1123456789abcdef", "key", log, 1000, 0)
+        finally:
+            Path.read_text = real
+        self.assertEqual((folder / "history.json").read_text("utf-8"), before)
+
+    def test_only_the_three_newest_damaged_copies_are_kept(self):
+        target = check.DATA / "checkpoints.json"
+        for n in range(6):
+            target.write_text(f"bad {n}", "utf-8")
+            check.save_checkpoint("k", {"exit": 1})
+            time.sleep(0.01)
+        self.assertEqual(len(list(check.DATA.glob("checkpoints.bad-*.json"))), 3)
+
+
 class CannotWrite(unittest.TestCase):
     """The harsh check of 0.8.1: Spine's own trouble must never decide whether the user's command runs, or how it ended."""
 

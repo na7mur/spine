@@ -5,12 +5,15 @@ use crate::re;
 use crate::text::median;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub struct History {
     path: PathBuf,
     writable: bool,
+    /// The file exists but could not be read (another program had it open): it is not overwritten until it can be.
+    unread: bool,
     pub stages: BTreeMap<String, Vec<f64>>,
     /// Test names in the order the suite runs them.
     pub names: Vec<String>,
@@ -72,6 +75,41 @@ pub fn junit_cases(path: &Path) -> Vec<(String, f64)> {
         .collect()
 }
 
+/// Moves a file that cannot be understood out of the way, whole, so the next save cannot destroy it.  Only the three
+/// newest such copies are kept.  Returns where it went.
+pub fn set_aside(path: &Path) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let folder = path.parent()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut target = folder.join(format!("{stem}.bad-{stamp}{ext}"));
+    let mut n = 1;
+    while target.exists() {
+        target = folder.join(format!("{stem}.bad-{stamp}-{n}{ext}"));
+        n += 1;
+    }
+    std::fs::rename(path, &target).ok()?;
+    let prefix = format!("{stem}.bad-");
+    let mut old: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    old.sort();
+    for (_, extra) in old.iter().rev().skip(3) {
+        let _ = std::fs::remove_file(extra);
+    }
+    Some(target)
+}
+
 impl History {
     pub fn load(path: &Path, writable: bool) -> Self {
         let mut h = History {
@@ -79,10 +117,38 @@ impl History {
             writable,
             ..Default::default()
         };
-        let Some(data) = read_text(path).and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
+        let data = match std::fs::read(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return h,
+            Err(_) => {
+                // Held open by something else for a moment: leave it alone, and look again when there is news to save.
+                h.unread = true;
+                return h;
+            }
+            Ok(bytes) => String::from_utf8(bytes)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok()),
+        };
+        let Some(data) = data else {
+            // Damaged (cut short, emptied, garbage): kept as it is, and Spine starts from nothing.
+            if let Some(kept) = set_aside(path) {
+                crate::incidents::append(
+                    &path.with_file_name("service.log"),
+                    &format!(
+                        "{} {} could not be read and was kept as {}\n",
+                        crate::text::stamp_minute(crate::text::now()),
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        kept.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                );
+            }
             return h;
         };
+        h.fill(&data);
+        h
+    }
+
+    fn fill(&mut self, data: &Value) {
+        let h = self;
         let pairs = |key: &str| -> Vec<(String, Vec<f64>)> {
             data[key]
                 .as_array()
@@ -116,7 +182,32 @@ impl History {
             .unwrap_or_default();
         h.crates = data["crates"].as_u64().unwrap_or(0);
         h.plans = serde_json::from_value(data["plans"].clone()).unwrap_or_default();
-        h
+    }
+
+    /// Puts what was learned in this session on top of what the file holds.
+    fn merge_into(&mut self, mut disk: History) {
+        for (k, mut newer) in std::mem::take(&mut self.stages) {
+            let list = disk.stages.entry(k).or_default();
+            list.append(&mut newer);
+            keep_last(list, 10);
+        }
+        if !self.names.is_empty() {
+            disk.names = std::mem::take(&mut self.names);
+            disk.tests = std::mem::take(&mut self.tests);
+        }
+        for (k, mut newer) in std::mem::take(&mut self.overhead) {
+            let list = disk.overhead.entry(k).or_default();
+            list.append(&mut newer);
+            keep_last(list, 10);
+        }
+        disk.runs.append(&mut self.runs);
+        if self.crates > 0 {
+            disk.crates = self.crates;
+        }
+        disk.plans.append(&mut self.plans);
+        disk.path = std::mem::take(&mut self.path);
+        disk.writable = self.writable;
+        *self = disk;
     }
 
     pub fn samples(&self, kind: &str, stage: &str) -> Vec<f64> {
@@ -160,9 +251,27 @@ impl History {
         }
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         if !self.writable {
             return;
+        }
+        if self.unread {
+            // The file could not be read at start: read it now, and never write over what has not been seen.
+            let Ok(bytes) = std::fs::read(&self.path) else {
+                return;
+            };
+            let parsed = String::from_utf8(bytes)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok());
+            let mut disk = History::default();
+            match parsed {
+                Some(data) => disk.fill(&data),
+                None => {
+                    set_aside(&self.path);
+                }
+            }
+            self.unread = false;
+            self.merge_into(disk);
         }
         let data = json!({
             "stages": self.stages.iter().map(|(n, t)| json!({"n": n, "t": t})).collect::<Vec<_>>(),
@@ -173,8 +282,94 @@ impl History {
             "plans": self.plans,
         });
         let tmp = self.path.with_extension("tmp");
-        if std::fs::write(&tmp, data.to_string()).is_ok() {
+        // Written and flushed before it replaces the old file: a power cut must not leave an empty one.
+        let written = std::fs::File::create(&tmp).and_then(|mut f| {
+            f.write_all(data.to_string().as_bytes())?;
+            f.sync_all()
+        });
+        if written.is_ok() {
             let _ = std::fs::rename(&tmp, &self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spine-history-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn kept(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("history.bad-")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_not_replaced() {
+        for garbage in ["", "{\"stages\": [", "not json at all"] {
+            let dir = folder("damaged");
+            let path = dir.join("history.json");
+            std::fs::write(&path, garbage).unwrap();
+            let mut h = History::load(&path, true);
+            assert!(h.stages.is_empty());
+            h.add("build", "tests", 5.0);
+            h.save();
+            let copies = kept(&dir);
+            assert_eq!(copies.len(), 1, "the damaged file is kept for {garbage:?}");
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), garbage);
+            let fresh = History::load(&path, true);
+            assert_eq!(fresh.usual("build", "tests"), Some(5.0));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_file_another_program_holds_is_not_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("locked");
+        let path = dir.join("history.json");
+        let mut before = History::load(&path, true);
+        for _ in 0..3 {
+            before.add("build", "tests", 40.0);
+        }
+        before.save();
+        let original = std::fs::read_to_string(&path).unwrap();
+        // Another program has it open and shares nothing.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut h = History::load(&path, true);
+        h.add("build", "tests", 41.0);
+        h.save();
+        drop(held);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original,
+            "nothing was written over it"
+        );
+        h.save();
+        let merged = History::load(&path, true);
+        assert_eq!(
+            merged.samples("build", "tests"),
+            vec![40.0, 40.0, 40.0, 41.0]
+        );
+        assert!(kept(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
