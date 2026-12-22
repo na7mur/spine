@@ -321,7 +321,23 @@ def main(exe_arg, pictures):
             img = t.shot()
             img.save(pictures / "click-task-window-pinned.png")
 
-        # --- hold to stop ---
+        # --- Open page: it says it opened the page (its note appears above the buttons) ---
+        quiet = w.shot()
+        rect = CONTROLS["Open page"]
+        for label, x in (("left", rect[0] + 3), ("right", rect[0] + rect[2] - 3)):   # each opens a browser tab
+            w.click(x, 35)
+            said = changed(quiet, w.shot(), w.region((24, 548, 392, 24))) > 30
+            note(name, f"Open page: press at the {label} edge opens the page", said)
+            w.click(352, 560)                       # clears the note (any press does)
+
+        # --- hold to stop: a quick press does not stop Spine, a hold does ---
+        w.click(352, 598, hold=0.15)
+        time.sleep(1)
+        try:
+            get("/health")
+            note(name, "a quick press on Hold to stop leaves Spine running", True)
+        except Exception:
+            note(name, "a quick press on Hold to stop leaves Spine running", False)
         w.click(352, 598, hold=1.6)
         time.sleep(1.5)
         try:
