@@ -22,6 +22,8 @@ step "script tests"
 # With an earlier release in target/old, the update is from that one.
 python tools/update_keeps_connector.py target/release/spine.exe $([ -f target/old/spine.exe ] && echo target/old/spine.exe)
 step "update keeps the connector"
+python tools/slow_clients_test.py target/release/spine.exe
+step "slow clients"
 mkdir -p out
 "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" //Q installer/spine.iss
 step "installer files"
