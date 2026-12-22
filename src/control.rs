@@ -222,7 +222,12 @@ fn edit_config(data: &Path, change: impl FnOnce(&mut Vec<Value>)) -> Result<(), 
 /// config.json is left as it is.
 pub fn forget_access(data: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(token_file(data));
-    if data.join("config.json").exists() {
+    // Only a file that lists folders is touched: any other config.json stays exactly as the person wrote it.
+    let lists_folders = std::fs::read_to_string(data.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+        .is_some_and(|v| v.get("allowed_folders").is_some());
+    if lists_folders {
         edit_config(data, |list| list.clear())?;
     }
     // The first edit ever made to the file kept a copy of it: that copy may list the same folders.
@@ -1040,6 +1045,16 @@ mod tests {
             !kept.contains("C:/proj"),
             "the first-edit backup does not keep the list: {kept}"
         );
+        // A config without the list is left byte for byte as it was.
+        let plain = temp("forget-plain");
+        let text = r#"{"port": 8770, "auto_update": false}"#;
+        std::fs::write(plain.join("config.json"), text).unwrap();
+        forget_access(&plain).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(plain.join("config.json")).unwrap(),
+            text
+        );
+        assert!(!plain.join("config.json.bak").exists());
         // No config at all, and no token: nothing to do, and no file made.
         let empty = temp("forget-empty");
         forget_access(&empty).unwrap();
