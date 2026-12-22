@@ -225,6 +225,17 @@ pub fn forget_access(data: &Path) -> Result<(), String> {
     if data.join("config.json").exists() {
         edit_config(data, |list| list.clear())?;
     }
+    // The first edit ever made to the file kept a copy of it: that copy may list the same folders.
+    let keep = data.join("config.json.bak");
+    if let Some(mut old) = std::fs::read_to_string(&keep)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+    {
+        if old.as_object_mut().is_some_and(|o| o.remove("allowed_folders").is_some()) {
+            std::fs::write(&keep, serde_json::to_string_pretty(&old).unwrap_or_default())
+                .map_err(|e| e.to_string())?;
+        }
+    }
     Ok(())
 }
 
@@ -950,6 +961,8 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(base.join("config.json")).unwrap())
                 .unwrap();
         assert_eq!(config["github_repo"], "a/b", "other settings stay");
+        let kept = std::fs::read_to_string(base.join("config.json.bak")).unwrap_or_default();
+        assert!(!kept.contains("C:/proj"), "the first-edit backup does not keep the list: {kept}");
         // No config at all, and no token: nothing to do, and no file made.
         let empty = temp("forget-empty");
         forget_access(&empty).unwrap();
