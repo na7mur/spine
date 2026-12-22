@@ -183,9 +183,16 @@ def save_fixes(known: dict):
     (DATA / "fixes.json").write_text(json.dumps(dict(list(known.items())[-300:]), indent=1), "utf-8")
 
 
+# Spine's own words for "it failed and I cannot say why": a fix noted under them would be offered for every such failure.
+GENERIC_REASONS = ("a step stopped with an error", "the run stopped without saying")
+
+
 def seen_failure(reason: str) -> str:
     """Remembers the last failure, and returns the fix noted for it before, if any."""
     known, key = fixes(), signature(reason)
+    if key.startswith(GENERIC_REASONS):
+        (DATA / "last-failure.txt").unlink(missing_ok=True)       # nothing to tie a note to either
+        return ""
     entry = known.pop(key, {"reason": reason[:300], "times": 0})
     entry["times"] += 1
     known[key] = entry

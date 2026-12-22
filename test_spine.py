@@ -464,6 +464,19 @@ class PlainTitle(unittest.TestCase):
         self.assertEqual(check.plain_title(root, ["a"], "Nightly"), "Nightly")
 
 
+class SeenBefore(unittest.TestCase):
+    def test_spines_own_cannot_say_why_text_never_gets_a_remembered_fix(self):
+        check.DATA = Path(tempfile.mkdtemp())
+        why = "A step stopped with an error; the lines below show it."
+        self.assertEqual(check.seen_failure(why), "")
+        self.assertFalse(check.remember_fix("AE layer trim: set inPoint first"), "no note can be tied to it")
+        self.assertEqual(check.seen_failure(why), "")
+        # A specific failure still gets its fix.
+        check.seen_failure("ModuleNotFoundError: No module named 'foo'")
+        self.assertTrue(check.remember_fix("pip install foo"))
+        self.assertEqual(check.seen_failure("ModuleNotFoundError: No module named 'foo'"), "pip install foo")
+
+
 class Damaged(unittest.TestCase):
     """A history or resume file that cannot be read is kept, never silently replaced (harsh check W4)."""
 

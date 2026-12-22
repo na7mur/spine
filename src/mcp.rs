@@ -141,6 +141,12 @@ fn signature(reason: &str) -> String {
 /// offered for every unrelated failure that reads the same, so none is kept or shown.  It takes at least two words
 /// that are not just failure words.
 fn generic(sig: &str) -> bool {
+    // Spine's own words for "it failed and I cannot say why" are the most generic of all, however many words they have.
+    if sig.starts_with("a step stopped with an error")
+        || sig.starts_with("the run stopped without saying")
+    {
+        return true;
+    }
     const BARE: [&str; 24] = [
         "error",
         "errors",
@@ -984,6 +990,8 @@ mod tests {
             "Process exited with exit code 1",
             "The command failed with exit code 2",
             "FAILED",
+            "A step stopped with an error; the lines below show it.",
+            "The run stopped without saying it finished (closed, killed or crashed).",
         ] {
             assert!(
                 generic(&signature(bare)),
