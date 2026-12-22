@@ -170,9 +170,12 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Another website must not show Spine's page in a frame (to trick a click on Stop) or put it in a form or base tag.
+const NO_FRAMING: &str = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\n";
+
 fn reply(stream: &mut TcpStream, code: &str, kind: &str, body: &[u8]) -> std::io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{NO_FRAMING}Connection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -183,7 +186,10 @@ fn events(stream: &mut TcpStream, shared: &Shared) -> std::io::Result<()> {
     let Some(_place) = Held::take() else {
         return reply(stream, "503 Service Unavailable", "text/plain", b"busy");
     };
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+    stream.write_all(
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n{NO_FRAMING}Connection: close\r\n\r\n")
+            .as_bytes(),
+    )?;
     let mut seen = u64::MAX;
     loop {
         let version = shared.wait(seen);
@@ -234,7 +240,7 @@ fn serve(
     let mut request = String::new();
     reader.read_line(&mut request)?;
     let (mut host, mut marked, mut given) = (String::new(), false, String::new());
-    let (mut hosts, mut complete, mut foreign) = (0, false, false);
+    let (mut hosts, mut complete, mut foreign, mut elsewhere) = (0, false, false, false);
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -256,6 +262,10 @@ fn serve(
                     foreign |= origin != format!("http://127.0.0.1:{port}")
                         && origin != format!("http://localhost:{port}");
                 }
+                // A browser says where a request comes from: only Spine's own page, or a person typing the address.
+                "sec-fetch-site" => {
+                    elsewhere = !matches!(value.trim(), "same-origin" | "none");
+                }
                 "x-monitor" => marked = !value.trim().is_empty(),
                 "x-spine-control" => given = value.trim().to_string(),
                 _ => {}
@@ -275,6 +285,8 @@ fn serve(
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     // Only this PC, by this name: stops another website from reading the API through DNS tricks.
     let ours = host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}");
+    // Following a link to the page is fine (it cannot be framed); anything else from another site is not.
+    foreign |= elsewhere && !(method == "GET" && target == "/");
     if !complete
         || hosts != 1
         || foreign
