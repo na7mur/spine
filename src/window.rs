@@ -586,14 +586,7 @@ fn frame(c: &Canvas, s: &State) {
         picked.unwrap_or_else(|| "That session has closed".to_string())
     };
     // The session box: a 1px frame; a task's window has nothing to pick, so it is words only.
-    c.frame_t(
-        PICKER.0,
-        PICKER.1,
-        PICKER.2,
-        PICKER.3,
-        1.0,
-        if s.menu { p.ink } else { p.ink },
-    );
+    c.frame_t(PICKER.0, PICKER.1, PICKER.2, PICKER.3, 1.0, p.ink);
     if s.task.is_some() {
         // A task window shows its task by name, in the task's own colour.
         let (colour, words) = banner(s);
