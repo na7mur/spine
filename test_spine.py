@@ -495,16 +495,16 @@ class Damaged(unittest.TestCase):
 
     def test_a_checkpoint_file_that_cannot_be_read_is_not_overwritten(self):
         (check.DATA / "checkpoints.json").write_text(json.dumps({"old": {"exit": 1}}), "utf-8")
-        real = Path.read_text
+        real = Path.read_bytes
         def locked(self, *args, **kwargs):
             if self.name == "checkpoints.json":
                 raise PermissionError("held by another program")
             return real(self, *args, **kwargs)
-        Path.read_text = locked
+        Path.read_bytes = locked
         try:
             check.save_checkpoint("new", {"exit": 0})
         finally:
-            Path.read_text = real
+            Path.read_bytes = real
         self.assertEqual(list(json.loads((check.DATA / "checkpoints.json").read_text("utf-8"))), ["old"])
 
     def test_damaged_timing_history_is_kept_and_a_locked_one_is_left_alone(self):
@@ -519,18 +519,26 @@ class Damaged(unittest.TestCase):
         self.assertEqual([p.read_text("utf-8") for p in folder.glob("names.bad-*.json")], ["{cut off"])
         self.assertIn("key", json.loads((folder / "history.json").read_text("utf-8")))
         before = (folder / "history.json").read_text("utf-8")
-        real = Path.read_text
+        real = Path.read_bytes
         def locked(self, *args, **kwargs):
             if self.name == "history.json":
                 raise PermissionError("held by another program")
             return real(self, *args, **kwargs)
-        Path.read_text = locked
+        Path.read_bytes = locked
         try:
             with self.assertRaises(OSError):
                 slowness.report(check.DATA, "1123456789abcdef", "key", log, 1000, 0)
         finally:
-            Path.read_text = real
+            Path.read_bytes = real
         self.assertEqual((folder / "history.json").read_text("utf-8"), before)
+
+    def test_a_file_that_is_not_even_utf8_is_kept_and_the_command_still_runs(self):
+        for raw in ("{}".encode("utf-16"), b"\xff\xfe\x00garbage\x80"):
+            check.DATA = Path(tempfile.mkdtemp())
+            (check.DATA / "checkpoints.json").write_bytes(raw)
+            code = check.run_watched(self.folder, [sys.executable, "-c", "print(1)"], "odd file")
+            self.assertEqual(code, 0)
+            self.assertEqual([p.read_bytes() for p in check.DATA.glob("checkpoints.bad-*.json")], [raw])
 
     def test_only_the_three_newest_damaged_copies_are_kept(self):
         target = check.DATA / "checkpoints.json"

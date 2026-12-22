@@ -326,11 +326,15 @@ pub fn theme_choice() -> &'static str {
 }
 
 pub fn light_now() -> bool {
-    // SPINE_THEME=light or dark picks one for screenshots and tests.
-    match std::env::var("SPINE_THEME").as_deref() {
-        Ok("light") => return true,
-        Ok("dark") => return false,
-        _ => {}
+    // SPINE_THEME=light or dark picks one for screenshots and tests (read once).
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let forced = FORCED.get_or_init(|| match std::env::var("SPINE_THEME").as_deref() {
+        Ok("light") => Some(true),
+        Ok("dark") => Some(false),
+        _ => None,
+    });
+    if let Some(light) = forced {
+        return *light;
     }
     let windows = *WINDOWS_LIGHT.get_or_init(light_theme);
     if high_contrast() {
@@ -343,8 +347,27 @@ pub fn light_now() -> bool {
     }
 }
 
-/// Windows' high-contrast mode is on: its colours, not a choice made here, decide.
+/// Windows' high-contrast mode is on: its colours, not a choice made here, decide.  Asked of Windows at most once a
+/// second: a window draws many times a second.
 pub fn high_contrast() -> bool {
+    static CHECKED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static AT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let now = CHECKED
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64;
+    let last = AT_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if last != u64::MAX && now.saturating_sub(last) < 1000 {
+        return ON.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    let on = ask_high_contrast();
+    ON.store(on, std::sync::atomic::Ordering::Relaxed);
+    AT_MS.store(now, std::sync::atomic::Ordering::Relaxed);
+    on
+}
+
+fn ask_high_contrast() -> bool {
     #[repr(C)]
     struct HighContrast {
         size: u32,

@@ -214,7 +214,8 @@ fn poll(data: PathBuf, task: Option<(String, i32)>) {
 fn fit(c: &Canvas, words: &str, size: f32, face: gdi::Face, max: f32) -> String {
     let chars = words.chars().count();
     // Few enough characters that even the widest would fit: no need to measure.
-    if chars as f32 * size * 0.62 <= max || c.measure(words, size, face) <= max {
+    // The widest letters of Arial are under an em wide: that many characters can never overflow.
+    if chars as f32 * size <= max || c.measure(words, size, face) <= max {
         return words.to_string();
     }
     let (mut low, mut high) = (0, chars);
@@ -2379,6 +2380,23 @@ mod tests {
             problems.len(),
             kinds.join("\n")
         );
+    }
+
+    #[test]
+    fn the_widest_letters_still_fit_their_place() {
+        let _ = gdi::start();
+        let c = Canvas::recording(W, H, 1.0);
+        for words in ["W".repeat(40), "MMMM@@@@ WWWW".repeat(4), "m".repeat(60)] {
+            let cut = fit(&c, &words, 13.5, gdi::Face::Bold, 148.0);
+            assert!(
+                c.measure(&cut, 13.5, gdi::Face::Bold) <= 148.0,
+                "{cut:?} is wider than its place"
+            );
+        }
+        let lines = wrap(&c, &"W".repeat(90), 11.5, gdi::Face::Mono, 368.0, 3);
+        assert!(lines
+            .iter()
+            .all(|l| c.measure(l, 11.5, gdi::Face::Mono) <= 368.0));
     }
 
     #[test]

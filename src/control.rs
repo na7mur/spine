@@ -425,7 +425,7 @@ pub fn end_and_check(entry: &Started, now: f64) -> bool {
 }
 
 /// Stop, first as a request: the wrapper is sent Ctrl+Break, passes it to the command, and gives it a few seconds to
-/// clean up before it ends it itself (check.py).  Returns once the wrapper is gone or four seconds have passed; what
+/// clean up before it ends it itself (check.py).  Returns once the wrapper is gone or nine seconds have passed; what
 /// is left is then ended by force, as it always was.
 fn ask_politely(entry: &Started, now: f64) {
     if !alive(entry, now) || entry.pid == 0 {
@@ -445,7 +445,8 @@ fn ask_politely(entry: &Started, now: f64) {
     if !sent {
         return;
     }
-    for _ in 0..40 {
+    // The wrapper gives the command three seconds, then ends it and writes its result: wait for all of that.
+    for _ in 0..90 {
         if !alive(entry, now) {
             return;
         }

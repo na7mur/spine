@@ -867,7 +867,10 @@ def child_env(done: list[str] | None) -> dict:
 
 
 # How long a command that was asked to stop (Ctrl+Break) gets to finish by itself before it is ended.
-STOP_GRACE = float(os.environ.get("SPINE_STOP_GRACE") or 3)
+try:
+    STOP_GRACE = float(os.environ.get("SPINE_STOP_GRACE") or 3)
+except ValueError:
+    STOP_GRACE = 3.0
 asked_to_stop = False
 
 
