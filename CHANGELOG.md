@@ -3,7 +3,7 @@
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
 ## 0.9.0
-**In short:** Spine has a new, plainer look in its windows and web page, and four small fixes.
+**In short:** Spine has a new, plainer look in its windows and web page, plus small fixes.
 
 What changed:
 - **New look.** Light or dark by your Windows setting, one plain typeface, thin flat progress bars, slightly rounded buttons, and a mark beside every result (play, check, cross, question) so it never depends on colour alone. Each task keeps its own colour. The web page matches the windows.

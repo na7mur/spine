@@ -4,9 +4,12 @@
 
 **[Download for Windows](https://github.com/na7mur/spine/releases/latest/download/Spine-Setup.exe)** · [Website](https://spine-monitor.pages.dev/) · [Release notes](https://github.com/na7mur/spine/releases/latest)
 
-![Spine's main window beside two task windows, each in its own colour with its own progress bar](docs/windows-white.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/windows-dark.png">
+  <img alt="Spine 0.9.0: the main window listing three tasks, a window for a running build with its steps, and a window for a failed run showing the first error" src="docs/windows-white.png">
+</picture>
 
-Spine 0.8.1 with demo data.
+Spine 0.9.0 with demo data. Light or dark follows your Windows setting.
 
 ## What you get
 
