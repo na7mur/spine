@@ -1212,7 +1212,7 @@ fn main_page(c: &Canvas, s: &State) {
                 &short(l.trim_end(), 50),
                 11.5,
                 if i == 0 { p.ink } else { p.mute },
-                Face::Mono,
+                if i == 0 { Face::MonoBold } else { Face::Mono },
             );
         }
         y += 108.0;

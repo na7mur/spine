@@ -324,11 +324,14 @@ pub enum Face {
     Head,
     /// Output, commands and figures.
     Mono,
+    /// The first line of an error.
+    MonoBold,
 }
 
 fn face_name(face: Face) -> (&'static str, i32) {
     match face {
         Face::Mono => ("Consolas", 400),
+        Face::MonoBold => ("Consolas", 700),
         Face::Head | Face::Bold => ("Arial", 700),
         Face::Body => ("Arial", 400),
     }
@@ -449,7 +452,7 @@ impl Canvas {
         let (name, weight) = face_name(face);
         let name = wide(name);
         let units: Vec<u16> = words.encode_utf16().collect();
-        let height = (size * self.k) as i32;
+        let height = (size * self.k).round() as i32;
         let mut extent = [0i32; 2];
         // SAFETY: live DC; the font is selected, measured and deleted here.
         unsafe {
@@ -600,7 +603,7 @@ impl Canvas {
         let (name, weight) = face_name(face);
         let name = wide(name);
         let units: Vec<u16> = words.encode_utf16().collect();
-        let height = (size * self.k) as i32;
+        let height = (size * self.k).round() as i32;
         let bgr = ((colour & 255) << 16) | (colour & 0xFF00) | (colour >> 16);
         // SAFETY: live DC; the font is selected, used and deleted here.
         unsafe {
