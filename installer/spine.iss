@@ -571,7 +571,7 @@ begin
       end;
       exit;
     end;
-  Result := 'Done';
+  Result := 'spine is smarter than you think';     // all five bars are full: the last word, left on screen
 end;
 
 procedure SetTgt(I, V: Integer);
@@ -620,7 +620,7 @@ begin
          Phase(0, 700, -1, -1, 'hm, that bar is slow');
          Phase(1, 600, -1, -1, 'spine noticed');
          Phase(2, 650, -1, 950, 'speeding it up');
-         Phase(3, 900, 950, 1000, 'spine is smarter than you think'); end;
+         Phase(3, 900, 950, 1000, 'spine is smart enough'); end;
     3: begin ShowBarIdx := 3; ShowTrig := 380;
          Phase(0, 500, -1, 1000, 'wait, that wasn''t neat');
          Phase(1, 500, 1000, 0, 'spine wants a redo');
@@ -630,7 +630,7 @@ begin
          Phase(0, 500, -1, 940, 'so close');
          Phase(1, 700, 940, 950, 'spine isn''t waiting');
          Phase(2, 700, 950, 1000, 'taking over the last bit');
-         Phase(3, 800, 1000, 1000, 'spine is smarter than you think'); end;
+         Phase(3, 800, 1000, 1000, 'spine is smart enough'); end;
   else
        begin ShowBarIdx := 0; ShowTrig := 400;
          Phase(0, 400, -1, 900, 'too fast?');
@@ -1136,7 +1136,7 @@ begin
     if HeadFrame[1] < 0 then
       break;
   end;
-  Wait(350);                          // then a beat to read it
+  Wait(3000);                         // then the last line stays for about 3 s (Spine is already installed and starting)
 #ifdef Preview
   if WizardParams('HOLD') then
     Wait(3000);
