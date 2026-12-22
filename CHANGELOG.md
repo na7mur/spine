@@ -2,7 +2,22 @@
 
 Every version has its own release on the Releases page. Newest first.
 
-## 0.8.0 (2026-12-17)
+## 0.8.1
+Everything in 0.8.0 (which was not released on its own), plus fixes from three outside reviews of 0.7.0.
+- **A pass can be taken back.** If a log said Passed and a failure line shows up later (or was never read), the run is no longer Passed. Spine does not judge a run while part of its log is unread, was rewritten, or was cut off.
+- **Counted per command.** With several test commands in one run, each is counted on its own: a second pytest or unittest step that printed nothing no longer hides behind the first one's result; cargo test blocks are counted against what they said would run.
+- **One failure list** is shared by the Python wrapper and the service, and a test keeps the two identical. More forms are caught: `npm ERR!`/`npm error`, `Tests: N failed`, `FAIL  name`, `FAILED name`, `test result: FAILED`, PowerShell errors, `Done: FAILED`.
+- "Found no tests" phrases from jest, vitest, mocha, ctest, dotnet and nextest are caught, and wrapped commands (`bash -c`, `cmd /c`, `powershell -Command`, `uv run`, `poetry run`, `python -m pytest`) are looked into.
+- Logs: UTF-16 logs (PowerShell redirects), colour codes, progress lines that overwrite themselves, very long lines, a stale `.err` file and a log that is replaced by a shorter or same-size one are read correctly.
+- **Resume and retry tell the truth.** Failed test names come from the real ids, only finished steps count as done, the program that failed is the one retried, new (untracked) files count as edited, every matching test file is listed, and checkpoints are kept per command and saved under a lock.
+- Chat exports never overwrite an earlier export.
+- When two profiles match, the most specific folder wins and applies to runs already open. Only one Spine monitor runs per data folder; `SPINE_PORT=0` is ignored. Runs with the same id no longer collide, and an unknown run id no longer opens the run on screen.
+- The installer closes only the Spine it installed, not every program called `spine.exe`.
+- The GitHub card ignores a late answer for a run you moved away from, re-checks a followed run every five minutes, and tells reruns (attempts) apart.
+- The indicator mod sends only the session's own run, a size-capped job, and resends it until it is accepted.
+- Known limits are written down in the README under "What Spine cannot know".
+
+## 0.8.0 (2026-12-17, not released on its own)
 - **Claude can run Spine by itself.** Seven new tools in the built-in connector: `service` (status, start, stop, restart), `run_start`, `run_wait`, `run_stop`, `tasks`, `label` and `window`. Claude starts a build or test run, waits for the first error or the result in one call, and gets a short answer instead of a log. Calls are safe to repeat.
 - **Off until you allow a folder.** Run `spine.exe --allow "C:\your\project"` once. Claude may then start only the named commands from that project's trusted `.spine.json` (`full`, or the keys under `commands`); `--any-command` also allows raw commands there. Only you can change the list (`--disallow`, `--allowed`); the connector cannot.
 - Claude names each window in plain words (the thread and the job), and can rename it later, so windows never show a raw command. A run's window opens by itself when the run starts.

@@ -25,8 +25,8 @@ fn main() {
         .join("spine.ico");
     println!("cargo:rerun-if-changed=assets/spine.ico");
     let script = r#"1 VERSIONINFO
-FILEVERSION 0,8,0,0
-PRODUCTVERSION 0,8,0,0
+FILEVERSION 0,8,1,0
+PRODUCTVERSION 0,8,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -37,8 +37,8 @@ BEGIN
       VALUE "OriginalFilename", "spine.exe"
       VALUE "CompanyName", "nazmur"
       VALUE "LegalCopyright", "Copyright (c) 2026 Red CodeK and na7mur. All rights reserved."
-      VALUE "FileVersion", "0.8.0"
-      VALUE "ProductVersion", "0.8.0"
+      VALUE "FileVersion", "0.8.1"
+      VALUE "ProductVersion", "0.8.1"
     END
   END
   BLOCK "VarFileInfo"
