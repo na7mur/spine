@@ -412,126 +412,298 @@ def tail(path: Path, lines: int = 12) -> list[str]:
         return []
 
 
-TEST_TOOLS = {"pytest": r"\bpytest\b", "cargo": r"\bcargo(?:\.exe)?\b.*\btest\b", "unittest": r"\bunittest\b"}
-LISTING = r"(?:^|\s)(?:--collect-only|--co|--no-run|--list|--help|--version|-h)(?:\s|$)"
 PYTEST_END = re.compile(r"^(?:=+ )?((?:\d+ [a-z ]+?(?:, )?)+|no tests ran) in [\d.]+s(?: \([^)]*\))?(?: =+)?$")
 # The last line of a run that was only asked to list its tests.
 PYTEST_LISTED = re.compile(r"^(?:=+ )?(?:(?:\d+/)?\d+ tests? collected|no tests collected)\b.* in [\d.]+s")
-# pytest -q has no header: its progress line is all that says a session began.
-DOTS = re.compile(r"^(?=[.FE]|[sxX]+[.FE])[.FsxXE]+(?:\s+\[\s*\d+%\])?$")
-# Another tool's own words for "this failed", for when a script drops its exit code.
-FAILURE = re.compile(r"^error\[E\d+\]:|^error: (?:could not compile|test failed|aborting)|^npm ERR!|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|^--- FAIL:"
-                     r"|^Tests:\s+\d+ failed|^Build FAILED|^FAILURE: Build failed|^BUILD FAILED"
-                     r"|FullyQualifiedErrorId(?!\s*:\s*NativeCommandError)"
-                     r"|^FAIL \[|^FAIL  |^Summary \[.*\b[1-9]\d* failed"
+# pytest -q has no header: its progress line, with the percentage it always prints, is all that says a session began.
+PROGRESS = re.compile(r"^[.FsxXE]+\s+\[\s*\d+%\]$")
+# A bare line of dots comes from unittest, or from the tests of a cargo run.
+DOTS = re.compile(r"^(?=[.FE]|[sxX]+[.FE])[.FsxXE]+$")
+# Another tool's own words for "this failed", for when a script drops its exit code.  The monitor (src/run.rs) keeps
+# the very same list: test_spine.py fails if the two differ.
+FAILURE = re.compile(r"^error\[E\d+\]:|^error: (?:could not compile|test failed|aborting)|^npm (?:ERR!|error)(?:\s|$)|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|^--- FAIL:"
+                     r"|^Tests:\s+[1-9]\d* failed|^Build FAILED|^FAILURE: Build failed|^BUILD FAILED"
+                     r"|^FAIL \[|^FAIL  |^FAILED |^test result: FAILED|^Summary \[.*\b[1-9]\d* failed"
                      r"|^make(?:\[\d+\])?: \*\*\* |^CMake Error|^panic: |^Unhandled exception|^\S+:\d+:\d+: (?:fatal )?error: |^error: (?:failed to|linking|linker|subprocess)")
+# A PowerShell error record.  The same words in documentation, or in the NativeCommandError wrapper, are not one.
+POWERSHELL_ERROR = re.compile(r"^\s*\+?\s*FullyQualifiedErrorId\s*:\s*\S")
+# A runner's own way of saying it found nothing to run (often with a flag that makes that exit 0).
+NOTHING = re.compile(r"^No tests found\b|^No test files found\b|^0 passing\b|^No tests were found|^No test matches the given|\b0 tests run:")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 EXECUTED = ("passed", "failed", "error", "errors", "xfailed", "xpassed")
+LISTING_FLAGS = {"--collect-only", "--co", "--no-run", "--list", "--help", "--version", "-h"}
+SHELLS = {"bash": ("-c",), "sh": ("-c",), "zsh": ("-c",), "cmd": ("/c", "/k"), "powershell": ("-command", "-c"),
+          "pwsh": ("-command", "-c")}
+RUN_FIRST = {"uv", "poetry", "pipenv", "pdm", "hatch"}
+SKIPPED_WORDS = {"env", "time", "nice", "nohup", "sudo", "call"}
+CARGO_VALUES = {"--manifest-path", "-C", "--config", "-Z", "--color", "--target-dir"}
 
 
-def unlisted_tools(command: str) -> list[str]:
+def words_of(command: str) -> list[list[list[str]]]:
+    """The command split the way a shell would, quotes respected: steps (joined by && ; or a new line), each with the
+    parts that are alternatives or a pipe (|| | &), each part as its words."""
+    steps: list[list[list[str]]] = [[[]]]
+    word, quote, started, i = "", "", False, 0
+
+    def end_word():
+        nonlocal word, started
+        if started:
+            steps[-1][-1].append(word)
+        word, started = "", False
+
+    while i < len(command):
+        c, two = command[i], command[i:i + 2]
+        if quote:
+            if c == quote:
+                quote = ""
+            else:
+                word += c
+        elif c in "\"'":
+            quote, started = c, True
+        elif two in ("&&", "||") or c in ";\n|" or (c == "&" and command[i - 1:i] not in ("<", ">")):
+            end_word()
+            if two == "&&" or c in ";\n":
+                steps.append([[]])
+            else:
+                steps[-1].append([])
+            i += 1 if two in ("&&", "||") else 0
+        elif c.isspace():
+            end_word()
+        else:
+            word, started = word + c, True
+        i += 1
+    end_word()
+    return steps
+
+
+def program(word: str) -> str:
+    """What a program is called, whatever its folder, case or suffix."""
+    name = re.split(r"[\\/]", word)[-1].casefold()
+    return re.sub(r"\.(?:exe|cmd|bat|com)$", "", name)
+
+
+def tools_of(words: list[str], depth: int = 0) -> tuple[list[str], bool, list[str]]:
+    """(the test tools this one command runs, whether it is only listing or asking for a version, the tools of a
+    command line it hands to a shell)."""
+    i = 0
+    while i < len(words) and (program(words[i]) in SKIPPED_WORDS or re.fullmatch(r"\w+=.*", words[i])):
+        i += 1
+    if i >= len(words) or depth > 4:
+        return [], False, []
+    name, rest = program(words[i]), words[i + 1:]
+    listing = any(w in LISTING_FLAGS for w in rest)
+    if name in ("pytest", "py.test"):
+        return ["pytest"], listing, []
+    if re.fullmatch(r"pythonw?[\d.]*|py", name):
+        for j, w in enumerate(rest):
+            if w == "-m":
+                module = rest[j + 1] if j + 1 < len(rest) else ""
+                return ([module] if module in ("pytest", "unittest") else []), listing, []
+            if not w.startswith("-"):
+                break                               # a script: its arguments are its own business
+            if w == "-c":
+                break
+        return [], False, []
+    if name == "cargo":
+        skip = False
+        for w in rest:
+            if skip:
+                skip = False
+            elif w in CARGO_VALUES:
+                skip = True
+            elif not w.startswith(("-", "+")):
+                return (["cargo"] if w in ("test", "t") else []), listing, []
+        return [], False, []
+    if name in RUN_FIRST and "run" in rest:
+        return tools_of(rest[rest.index("run") + 1:], depth + 1)
+    if name in SHELLS:
+        flags = SHELLS[name]
+        for j, w in enumerate(rest):
+            if w.casefold() in flags:
+                return [], False, unlisted_tools(" ".join(rest[j + 1:]), depth + 1)
+    return [], False, []
+
+
+def unlisted_tools(command: str, depth: int = 0) -> list[str]:
     """The test tools the command asks to run tests, not merely to list, build or name their version.  A tool named in
     two steps joined by && or ; is listed twice: each of those steps must give its own result."""
     found = []
-    for step in re.split(r"&&|;|\n", command):
-        names = set()
-        for part in re.split(r"\|\||[&|]", step):
-            if re.search(LISTING, part):
-                continue
-            names |= {name for name, pattern in TEST_TOOLS.items() if re.search(pattern, part)}
-        found += sorted(names)
+    for step in words_of(command):
+        names, nested = set(), []
+        for part in step:
+            tools, listing, inside = tools_of(part, depth)
+            if not listing:
+                names |= set(tools)
+            nested += inside
+        found += sorted(names) + nested
     return found
+
+
+def open_log(path: Path, header: bool):
+    """The child's own text: after the wrapper's header, in the encoding the child wrote (a mark says UTF-16)."""
+    import io
+    f = open(path, "rb")
+    try:
+        while header:
+            at, line = f.tell(), f.readline()
+            if line.startswith(b"[check] ") and line.rstrip() != b"[check] receipt":
+                continue
+            if line.rstrip() != b"[check] receipt":
+                f.seek(at)                          # no header on this log
+            break
+        at, mark = f.tell(), f.read(3)
+        f.seek(at)
+        encoding = "utf-16" if mark[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+        return io.TextIOWrapper(f, encoding=encoding, errors="replace", newline=None)   # a bare CR is a line end too
+    except BaseException:
+        f.close()
+        raise
+
+
+class Evidence:
+    """What a command's output says about whether its tests really ran, kept per runner and per result."""
+
+    def __init__(self):
+        self.failed = self.nothing = self.gap = self.orphaned = self.cargo_short = self.unit_cut = False
+        self.gap_said = ""
+        self.collected = self.results = self.executed = self.deselected = self.last = 0
+        self.s_collected = self.s_results = self.s_deselected = 0
+        self.s_from = self.from_collect = False
+        self.sessions = 0                           # pytest sessions with a header and no result line yet
+        self.pytest_open = self.dots_open = False   # progress lines nothing has answered yet
+        self.pytest_runs: list[int] = []            # tests each pytest result line says ran
+        self.cargo_started = self.cargo_ended = 0
+        self.cargo_block = None                     # tests the open libtest block announced
+        self.unit_pending = None                    # a `Ran N tests` line still waiting for its OK or FAILED
+        self.unit_runs: list[int] = []
+        self.playwright = self.playwright_result = False
+
+    def end_stream(self):
+        if self.unit_pending is not None:
+            self.unit_cut, self.unit_pending = True, None
+
+    def feed(self, line: str):
+        self.failed |= bool(FAILURE.search(line)) or (bool(POWERSHELL_ERROR.search(line)) and "NativeCommandError" not in line)
+        self.nothing |= bool(NOTHING.search(line))
+        if found := re.match(r"(?:collecting[ .]*)?collected (\d+) items?", line):
+            self.last = int(found[1])
+            self.collected += self.last
+            self.s_collected += self.last
+            self.from_collect = self.s_from = True
+        elif found := re.match(r"\d+ workers? \[(\d+) items?\]", line):
+            self.collected += int(found[1])
+            self.s_collected += int(found[1])
+        elif re.match(r"=+ test session starts =+$", line):
+            self.orphaned |= self.pytest_open or self.dots_open     # a quiet run before this one never finished
+            self.sessions += 1
+            self.pytest_open = self.dots_open = False
+            self.last = 0
+            self.s_collected = self.s_results = self.s_deselected = 0
+            self.s_from = False
+        elif PYTEST_LISTED.match(line):
+            self.sessions = max(self.sessions - line.startswith("="), 0)
+            self.pytest_open = self.dots_open = False
+            self.collected -= self.last
+            self.s_collected -= self.last
+            self.last = 0
+        elif found := PYTEST_END.match(line):
+            # pytest -q has no header and prints its result bare: it closes no other session.
+            self.sessions = max(self.sessions - line.startswith("="), 0)
+            self.pytest_open = self.dots_open = False
+            ran = 0
+            for number, word in re.findall(r"(\d+) ([a-z ]+)", found[1]):
+                word, number = word.strip(), int(number)
+                if word in EXECUTED or word == "skipped":
+                    self.results += number
+                    self.s_results += number
+                    ran += number if word != "skipped" else 0
+                    self.failed |= word in ("failed", "error", "errors") and number > 0
+                elif word == "deselected":
+                    self.deselected += number
+                    self.s_deselected += number
+            self.executed += ran
+            self.pytest_runs.append(ran)
+            # Each session must account for its own tests: a later one cannot make up for an earlier gap.
+            short = bool(self.s_collected) and self.s_results + (self.s_deselected if self.s_from else 0) < self.s_collected
+            if short and not self.gap:
+                self.gap_said = f"{self.s_collected} tests were collected but only {self.s_results} reported a result."
+            self.gap |= short
+            self.s_collected = self.s_results = self.s_deselected = 0
+            self.s_from = False
+        elif found := re.match(r"running (\d+) tests?$", line):
+            self.cargo_started += 1
+            self.cargo_block = int(found[1])
+        elif line.startswith("test result: "):
+            self.cargo_ended += 1
+            self.dots_open = False
+            if counts := re.search(r"(\d+) passed; (\d+) failed(?:; (\d+) ignored)?(?:; (\d+) measured)?", line):
+                passed, failed, ignored, measured = (int(n or 0) for n in counts.groups())
+                self.executed += passed + failed
+                self.failed |= failed > 0                   # a footer that says ok and counts failures contradicts itself
+                if self.cargo_block is not None and passed + failed + ignored + measured != self.cargo_block:
+                    self.cargo_short = True
+            self.cargo_block = None
+        elif found := re.match(r"Ran (\d+) tests? in ", line):
+            self.unit_cut |= self.unit_pending is not None
+            self.unit_pending = int(found[1])
+            self.dots_open = False
+        elif self.unit_pending is not None and (line == "OK" or line.startswith(("OK (", "FAILED ("))):
+            skipped = re.search(r"skipped=(\d+)", line)
+            ran = max(self.unit_pending - int(skipped[1] if skipped else 0), 0)   # more skips than tests: nothing is proven
+            self.unit_runs.append(ran)
+            self.executed += ran
+            self.unit_pending = None
+        elif found := re.match(r"Running (\d+) tests? using \d+ workers?", line):
+            self.playwright = True
+        elif found := re.match(r"(\d+) (?:passed|failed|flaky)\b", line):
+            self.playwright_result |= int(found[1]) > 0
+            self.executed += int(found[1]) if self.playwright else 0
+        elif PROGRESS.match(line):
+            self.pytest_open = True
+            self.failed |= bool(re.search("[FE]", line.split()[0]))
+        elif DOTS.match(line) and self.cargo_started == self.cargo_ended:
+            self.dots_open = True
 
 
 def doubt(log: Path, command: str) -> str:
     """Why an exit code of 0 does not prove the tests passed; empty when nothing speaks against it."""
-    collected = results = executed = deselected = summaries = cargo_started = cargo_ended = unit_total = unit_ends = 0
-    sessions = 0                                    # pytest sessions with a header and no result line yet
-    s_collected = s_results = s_deselected = 0      # the same counts for the session in progress alone
-    s_from = gap = False
-    orphaned = False
-    from_collect = failed = unfinished = False
+    seen = Evidence()
     for path in (log, log.with_suffix(".err")):
-        dots = False                                # a progress line with no result after it yet
-        last = 0
         try:
-            with open(path, "rb") as f:
+            with open_log(path, path == log) as f:
                 for raw in f:
-                    line = re.sub(r"\x1b\[[0-9;]*m", "", raw.decode("utf-8", "replace")).strip()
-                    failed |= bool(FAILURE.search(line))
-                    if found := re.match(r"(?:collecting[ .]*)?collected (\d+) items?", line):
-                        last = int(found[1])
-                        collected += last
-                        s_collected += last
-                        from_collect = s_from = True
-                    elif found := re.match(r"\d+ workers? \[(\d+) items?\]", line):
-                        collected += int(found[1])
-                        s_collected += int(found[1])
-                    elif re.match(r"=+ test session starts =+$", line):
-                        orphaned |= dots                        # a quiet run before this one never finished
-                        sessions, dots = sessions + 1, False
-                        last = 0
-                        s_collected = s_results = s_deselected = 0
-                        s_from = False
-                    elif PYTEST_LISTED.match(line):
-                        sessions, dots = max(sessions - line.startswith("="), 0), False
-                        collected -= last
-                        s_collected -= last
-                        last = 0
-                    elif found := PYTEST_END.match(line):
-                        summaries += 1
-                        # pytest -q has no header and prints its result bare: it closes no other session.
-                        sessions, dots = max(sessions - line.startswith("="), 0), False
-                        for number, word in re.findall(r"(\d+) ([a-z ]+)", found[1]):
-                            word = word.strip()
-                            if word in EXECUTED or word == "skipped":
-                                results += int(number)
-                                s_results += int(number)
-                                executed += int(number) if word != "skipped" else 0
-                                failed |= word in ("failed", "error", "errors")
-                            elif word == "deselected":
-                                deselected += int(number)
-                                s_deselected += int(number)
-                        # Each session must account for its own tests: a later one cannot make up for an earlier gap.
-                        gap |= bool(s_collected) and s_results + (s_deselected if s_from else 0) < s_collected
-                        s_collected = s_results = s_deselected = 0
-                        s_from = False
-                    elif found := re.match(r"running (\d+) tests?$", line):
-                        cargo_started += 1
-                    elif line.startswith("test result: "):
-                        cargo_ended += 1
-                        dots = False
-                        failed |= line.startswith("test result: FAILED")
-                        if counts := re.search(r"(\d+) passed; (\d+) failed", line):
-                            executed += int(counts[1]) + int(counts[2])
-                    elif found := re.match(r"Ran (\d+) tests? in ", line):
-                        unit_ends += 1
-                        unit_total += int(found[1])
-                        dots = False
-                    elif unit_ends and line.startswith(("FAILED (", "OK (")):
-                        failed |= line.startswith("FAILED")
-                        if skipped := re.search(r"skipped=(\d+)", line):
-                            unit_total -= int(skipped[1])
-                    elif DOTS.match(line) and cargo_started == cargo_ended:
-                        dots = True
+                    seen.feed(ANSI.sub("", raw).strip())
         except OSError as problem:
             if path != log and isinstance(problem, FileNotFoundError):
                 continue                            # a log with no separate error stream
             return "The log could not be read back, so the result is not proven."
-        unfinished |= dots
-    if failed:
+        seen.end_stream()
+    if seen.failed:
         return "The output shows a failure, but the command still reported success."
-    if gap or collected and results + (deselected if from_collect else 0) < collected:
-        return f"{collected} tests were collected but only {results} reported a result."
-    if cargo_started > cargo_ended:
+    if seen.gap:
+        return seen.gap_said
+    if seen.collected and seen.results + (seen.deselected if seen.from_collect else 0) < seen.collected:
+        return f"{seen.collected} tests were collected but only {seen.results} reported a result."
+    if seen.cargo_started > seen.cargo_ended:
         return "A Rust test program stopped before giving its result."
-    if orphaned or sessions or unfinished:
+    if seen.cargo_short:
+        return "A Rust test program gave a result for fewer tests than it started."
+    if seen.orphaned or seen.sessions or seen.pytest_open or seen.dots_open:
         return "A pytest run started and never gave its result line (-qq hides it: use one -q at most)."
-    seen = {"pytest": summaries, "cargo": cargo_ended, "unittest": unit_ends}
+    if seen.unit_cut or seen.unit_pending is not None:
+        return "A unittest run ended without its result line."
+    ended = {"pytest": len(seen.pytest_runs), "cargo": seen.cargo_ended, "unittest": len(seen.unit_runs)}
     wanted = unlisted_tools(command)
-    missing = [name for name in dict.fromkeys(wanted) if seen[name] < wanted.count(name)]
+    missing = [name for name in dict.fromkeys(wanted) if name in ended and ended[name] < wanted.count(name)]
     if missing:
         return f"A {missing[0]} run ended without its result line."
-    if not executed + unit_total and (summaries or cargo_started or unit_ends):
+    # Each result of a tool the command names must itself have run something: a second suite of only skips is no pass.
+    for name, ran in (("pytest", seen.pytest_runs), ("unittest", seen.unit_runs)):
+        if name in wanted and 0 in ran:
+            return "No tests ran."
+    if seen.playwright and not seen.playwright_result:
+        return "No tests ran."
+    if not seen.executed and (seen.pytest_runs or seen.cargo_started or seen.cargo_ended or seen.unit_runs or seen.nothing):
         return "No tests ran."
     return ""
 

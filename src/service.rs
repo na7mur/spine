@@ -479,6 +479,10 @@ impl Monitor {
             let mut was = run.state;
             let first = run.backlog;
             any |= run.read(&self.history, now());
+            // A pass taken back by later output is a new end: say it, and keep the corrected run.
+            if std::mem::take(&mut run.revoked) {
+                was = RunState::Running;
+            }
             if std::mem::take(&mut run.reopened) {
                 was = RunState::Running; // so that ending again in this same read still counts
                 self.incidents
@@ -605,7 +609,11 @@ impl Monitor {
             let Some(run) = self.runs.get_mut(&key) else {
                 continue;
             };
-            let silent = at - run.last_output;
+            let silent = run.silence(at);
+            // Bytes still waiting to be read may hold the very line that says how it went: judge nothing yet.
+            if run.unread() {
+                continue;
+            }
             // Over: nothing is running, or the log has been quiet for half an hour.
             // A run that has spoken again after being given up on gets the half hour.
             let over = (tree.is_empty() && silent > 120.0 && !run.woke) || silent > 1800.0;
@@ -629,7 +637,7 @@ impl Monitor {
             let summary = run.summary[run.summary.len().saturating_sub(2)..].join(" ");
             let mut report = None;
             // A wrapped run without its receipt was killed or crashed: never a pass, whatever it printed.
-            if !run.receipted && !run.is_build && !summary.is_empty() {
+            if !run.receipted && !run.timed() && !summary.is_empty() {
                 run.state = run.verdict_from_log();
                 // Words alone can prove a pass only once nothing is left running to add to them.
                 if run.state == RunState::Passed && !tree.is_empty() {
@@ -1689,7 +1697,7 @@ mod reopen_tests {
             .insert(key.clone(), Run::new(&log, Some(now() - 3600.0)));
         let go_quiet = |m: &mut Monitor, seconds: f64| {
             if let Some(run) = m.runs.get_mut(&key) {
-                run.last_output = now() - seconds;
+                run.pretend_quiet(seconds);
             }
             m.check(Sample::default());
         };
@@ -1728,10 +1736,10 @@ mod reopen_tests {
             "dying after waking is still reported"
         );
 
-        // A log cleared and started over does not bring the old run back.
+        // A log cleared and started over is a new run: it does not inherit the old one's end.
         assert!(std::fs::write(&log, "x\n").is_ok());
         m.read_logs();
-        assert_eq!(state(&m), Some((RunState::Ended, true)));
+        assert_eq!(state(&m), Some((RunState::Running, false)));
         m.runs
             .insert(key.clone(), Run::new(&log, Some(now() - 3600.0)));
         m.read_logs();
