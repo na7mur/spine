@@ -502,7 +502,8 @@ DOTS = re.compile(r"^(?=[.FE]|[sxX]+[.FE])[.FsxXE]+$")
 FAILURE = re.compile(r"^error\[E\d+\]:|^error: (?:could not compile|test failed|aborting)|^npm (?:ERR!|error)(?:\s|$)|^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|^--- FAIL:"
                      r"|^Tests:\s+[1-9]\d* failed|^Build FAILED|^FAILURE: Build failed|^BUILD FAILED"
                      r"|^FAIL \[|^FAIL  |^FAILED |^test result: FAILED|^Summary \[.*\b[1-9]\d* failed"
-                     r"|^make(?:\[\d+\])?: \*\*\* |^CMake Error|^panic: |^Unhandled exception|^\S+:\d+:\d+: (?:fatal )?error: |^error: (?:failed to|linking|linker|subprocess)")
+                     r"|^make(?:\[\d+\])?: \*\*\* |^CMake Error|^panic: |^Unhandled exception|^\S+:\d+:\d+: (?:fatal )?error: |^error: (?:failed to|linking|linker|subprocess)"
+                     r"|^\s*Tests\s+[1-9]\d* failed|^Failed!\s+- Failed:\s*[1-9]|^\[ERROR\] Tests run:.*(?:Failures|Errors): [1-9]|^FAIL\t")
 # A PowerShell error record.  The same words in documentation, or in the NativeCommandError wrapper, are not one.
 POWERSHELL_ERROR = re.compile(r"^\s*\+?\s*FullyQualifiedErrorId\s*:\s*\S")
 # A runner's own way of saying it found nothing to run (often with a flag that makes that exit 0).
