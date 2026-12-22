@@ -741,10 +741,11 @@ impl Mcp {
         let full = full.to_string_lossy().into_owned();
         if !self.watched().contains(&full) {
             let _ = std::fs::create_dir_all(&self.data);
-            if !monitor_core::incidents::try_append(
-                &self.data.join("watch.txt"),
-                &format!("{full}\n"),
-            ) {
+            // A list edited by hand may not end with a new line: the path would stick to the last one.
+            let list = self.data.join("watch.txt");
+            let open_line = read_text(&list).is_some_and(|t| !t.is_empty() && !t.ends_with('\n'));
+            let lead = if open_line { "\n" } else { "" };
+            if !monitor_core::incidents::try_append(&list, &format!("{lead}{full}\n")) {
                 return json!({"watching": false, "why": "Spine could not write its list of watched files."});
             }
         }
@@ -941,6 +942,23 @@ pub fn serve(data: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hand_edited_watch_list_without_a_last_new_line_still_gets_its_own_line() {
+        let data = std::env::temp_dir().join(format!("spine-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(std::fs::create_dir_all(&data).is_ok());
+        assert!(std::fs::write(data.join("watch.txt"), "C:\\one\\lpt1.log").is_ok());
+        let mcp = Mcp { data: data.clone() };
+        let said = mcp.watch_log("C:\\two\\app.log");
+        assert_eq!(said["watching"], true, "{said}");
+        let list = std::fs::read_to_string(data.join("watch.txt")).unwrap_or_default();
+        assert_eq!(
+            list.lines().collect::<Vec<_>>(),
+            ["C:\\one\\lpt1.log", "C:\\two\\app.log"]
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn nothing_private_leaves() {
