@@ -456,6 +456,22 @@ pub struct Canvas {
     k: f32,
     /// Only for the layout check: every piece of text, in order.
     log: Option<std::cell::RefCell<Vec<Drawn>>>,
+    /// The off-screen bitmap of a recording canvas, freed with it (a test makes hundreds).
+    bitmap: HANDLE,
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        if self.bitmap.is_null() {
+            return;
+        }
+        // SAFETY: a recording canvas owns these handles, made in `recording` and freed once here.
+        unsafe {
+            GdipDeleteGraphics(self.g);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
 }
 
 impl Canvas {
@@ -852,6 +868,7 @@ impl Canvas {
                 g,
                 dc,
                 k,
+                bitmap,
                 log: Some(std::cell::RefCell::new(Vec::new())),
             }
         }
@@ -890,6 +907,7 @@ pub fn paint(window: HANDLE, w: i32, h: i32, k: f32, draw: impl FnOnce(&Canvas))
             dc,
             k,
             log: None,
+            bitmap: std::ptr::null_mut(),
         });
         GdipDeleteGraphics(g);
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, 0x00CC_0020);
