@@ -217,6 +217,17 @@ fn edit_config(data: &Path, change: impl FnOnce(&mut Vec<Value>)) -> Result<(), 
     std::fs::rename(&side, &file).map_err(|e| e.to_string())
 }
 
+/// `spine --forget-access`, run by the uninstaller: the saved control token and the list of folders Claude may start
+/// runs in go, because whoever installs Spine again must grant both afresh.  An update never runs this.  The rest of
+/// config.json is left as it is.
+pub fn forget_access(data: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_file(token_file(data));
+    if data.join("config.json").exists() {
+        edit_config(data, |list| list.clear())?;
+    }
+    Ok(())
+}
+
 /// `spine --allow FOLDER [--any-command]`.
 pub fn allow(data: &Path, folder: &str, any_command: bool) -> Result<String, String> {
     let real =
@@ -918,6 +929,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn uninstalling_forgets_the_token_and_the_allowed_folders_only() {
+        let base = temp("forget");
+        std::fs::write(token_file(&base), "secret").unwrap();
+        std::fs::write(
+            base.join("config.json"),
+            r#"{"github_repo": "a/b", "allowed_folders": ["C:/proj", {"path": "C:/x", "any_command": true}]}"#,
+        )
+        .unwrap();
+        forget_access(&base).unwrap();
+        assert!(!token_file(&base).exists(), "the token is gone");
+        assert!(
+            read_allowed(&base).is_empty(),
+            "nothing is allowed any more"
+        );
+        let config: Value =
+            serde_json::from_str(&std::fs::read_to_string(base.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(config["github_repo"], "a/b", "other settings stay");
+        // No config at all, and no token: nothing to do, and no file made.
+        let empty = temp("forget-empty");
+        forget_access(&empty).unwrap();
+        assert!(!empty.join("config.json").exists());
     }
 
     #[test]

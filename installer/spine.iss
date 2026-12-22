@@ -77,6 +77,8 @@ Filename: "{app}\spine.exe"; Flags: nowait skipifsilent
 
 [UninstallRun]
 Filename: "{app}\spine.exe"; Parameters: "--disconnect-claude"; Flags: waituntilterminated; RunOnceId: "claude"
+; The saved control token and the folders Claude may start runs in are forgotten; an update never runs this.
+Filename: "{app}\spine.exe"; Parameters: "--forget-access"; Flags: waituntilterminated runhidden; RunOnceId: "access"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\__pycache__"
