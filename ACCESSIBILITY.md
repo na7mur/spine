@@ -1,6 +1,6 @@
 # Accessibility
 
-We want Spine to be usable by everyone. This says honestly where it stands (version 0.8.1, Windows).
+We want Spine to be usable by everyone. This says honestly where it stands (version 0.9.0, Windows).
 
 ## What helps today
 
@@ -11,12 +11,17 @@ We want Spine to be usable by everyone. This says honestly where it stands (vers
   lets an assistant such as Claude tell you what happened.
 - **Words and symbols, not only colour.** Results are written out (passed, failed or stopped, not proven, ended).
 - **Windows display scaling** set when Spine starts is applied to its windows.
+- **Light and dark.** The windows and the web page follow your Windows (or browser) light or dark setting. Text and
+  the result colours keep strong contrast in both.
+- **Reduced motion.** When Windows is set to reduce animation, nothing in the windows moves: the tab underline jumps,
+  and the bar for a run with no estimate stays still.
 
 ## Known limits
 
-- The small native windows are drawn by Spine itself. They are **mouse only** (no keyboard navigation) and are
-  **not readable by screen readers**. Use the web page or the terminal instead.
-- The windows and web page have one dark theme. There is no light or high-contrast theme.
+- The small native windows are drawn by Spine itself. They are **not readable by screen readers**. With the window in
+  front, the left and right arrow keys and 1 to 4 change tab; the other buttons need the mouse. Use the web page or the
+  terminal instead.
+- There is no separate high-contrast theme.
 - The native windows cannot be resized.
 
 ## Report a barrier

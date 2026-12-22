@@ -2,6 +2,18 @@
 
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
+## 0.9.0
+**In short:** Spine has a new, plainer look in its windows and web page, and four small fixes.
+
+What changed:
+- **New look.** Light or dark by your Windows setting, one plain typeface, thin flat progress bars, square buttons, and a mark beside every result (play, check, cross, question) so it never depends on colour alone. Each task keeps its own colour. The web page matches the windows.
+- **Plain step names in the web page.** A step that was only a raw command now reads "Running python" instead of the whole command line; the spacing between name, bar and times is wider.
+- **Nothing full when Spine is stopped.** A stopped Spine no longer shows a full grey bar that looked like a result.
+- **Hold to stop.** The Stop button in the window needs a short hold (the red line shows it filling), so a stray click cannot end the monitor. The tab underline slides between tabs, and the arrow keys and 1 to 4 change tab. With Windows set to reduce animation, none of this moves.
+- **Click a task to bring its window back.** In the main window's list of tasks, click a row to open that task's window if you had closed it.
+- **"Seen before" is more careful.** A fix is no longer remembered or offered for failure text that is only generic words such as "error" or "exit code 1".
+- **Uninstall forgets access.** Removing Spine now also removes the saved control token and the list of folders Claude was allowed to start runs in. An update keeps both.
+
 ## 0.8.1
 **In short:** Claude can now run Spine for you (0.8.0, see below), and Spine is much harder to fool into showing Passed when it should not. Fixes from three outside reviews of 0.7.0.
 
