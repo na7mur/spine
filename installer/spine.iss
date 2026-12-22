@@ -11,7 +11,11 @@ AppId={{7C1D9B52-6E0E-4C55-9C0B-5B1E0F6A2D99}
 #else
 AppId={{7C1D9B52-6E0E-4C55-9C0B-5B1E0F6A2D31}
 #endif
+#ifdef Preview
+AppName=Spine installer preview
+#else
 AppName=Spine
+#endif
 AppVersion={#Version}
 AppVerName=Spine {#Version}
 AppPublisher=nazmur
@@ -38,9 +42,17 @@ WizardImageFile=..\assets\wizard.bmp
 WizardSmallImageFile=..\assets\small.bmp
 SetupIconFile=..\assets\spine.ico
 UninstallDisplayIcon={app}\spine.exe
+#ifdef Preview
+UninstallDisplayName=Spine installer preview
+#else
 UninstallDisplayName=Spine by nazmur
+#endif
 OutputDir=..\out
+#ifdef Preview
+OutputBaseFilename=Spine-Setup-Preview
+#else
 OutputBaseFilename=Spine-Setup
+#endif
 #ifdef Preview
 Compression=none
 #else
@@ -232,7 +244,7 @@ var
   HeadText: array[0..1] of String;
   HeadPx: array[0..1] of Integer;
   HeadFrame: array[0..1] of Integer;         // 0..FramesHead while it plays, -1 once it has landed
-  HeadThr: array[0..31] of Integer;
+  BayerTab: array[0..63] of Integer;
   MarkImg: TBitmapImage;
   MarkFrame: Integer;
   SubLabel: TNewStaticText;
@@ -264,16 +276,25 @@ begin
   Result.Left := L; Result.Top := T; Result.Right := R; Result.Bottom := B;
 end;
 
-function Bayer(X, Y: Integer): Integer;   // 8x8 ordered dither, 0..63
+function Lower(A, B: Integer): Integer;
+begin
+  if A < B then Result := A else Result := B;
+end;
+
+function Bayer(X, Y: Integer): Integer;   // 8x8 ordered dither, 0..63 (the table is filled once, in InitLook)
+begin
+  Result := BayerTab[(Y mod 8) * 8 + (X mod 8)];
+end;
+
+procedure FillBayer;
 var
-  A: array[0..63] of Integer;
   I: Integer;
   Rows: String;
 begin
   Rows := '00,32,08,40,02,34,10,42,48,16,56,24,50,18,58,26,12,44,04,36,14,46,06,38,60,28,52,20,62,30,54,22,' +
           '03,35,11,43,01,33,09,41,51,19,59,27,49,17,57,25,15,47,07,39,13,45,05,37,63,31,55,23,61,29,53,21';
-  I := ((Y mod 8) * 8 + (X mod 8)) * 3;
-  Result := StrToIntDef(Copy(Rows, I + 1, 2), 0);
+  for I := 0 to 63 do
+    BayerTab[I] := StrToIntDef(Copy(Rows, I * 3 + 1, 2), 0);
 end;
 
 procedure InitLook;
@@ -311,7 +332,7 @@ begin
   begin
     // A high contrast theme: the system's own colours and no animation.
     Motion := False;
-    PBg := GetSysColor(5); PInk := GetSysColor(8); PMute := GetSysColor(8); PTrack := GetSysColor(17);
+    PBg := GetSysColor(15); PInk := GetSysColor(18); PMute := GetSysColor(18); PTrack := GetSysColor(17);
     BarColors[0] := PInk; BarColors[1] := PInk; BarColors[2] := PInk; BarColors[3] := PInk; BarColors[4] := PInk;
   end;
 end;
@@ -402,7 +423,7 @@ begin
       while X < Len do
       begin
         if (Frame >= FramesMark) or (Bayer(X div CellPx, Y div CellPx) < L) then
-          C.FillRect(Rect(X, Y, X + CellPx, Y + CellPx));
+          C.FillRect(Rect(X, Y, Lower(X + CellPx, Len), Lower(Y + CellPx, Top + ScaleY(BarThick))));
         X := X + CellPx;
       end;
       Y := Y + CellPx;
@@ -425,7 +446,7 @@ begin
   Result.SetBounds(Left, Top, Width, ScaleY(BarThick));
 end;
 
-procedure PaintBars(Fresh: Boolean);
+procedure PaintBars;
 var
   I, W: Integer;
 begin
@@ -481,16 +502,19 @@ begin
         Busy := True;
     end;
   except
-    // Drawing is decoration: whatever goes wrong, the install carries on and the picture is left as it is.
+    // Drawing is decoration: whatever goes wrong, the install carries on and the finished picture is drawn.
     Busy := False;
+    HeadFrame[0] := -1; HeadFrame[1] := -1; MarkFrame := -1;
+    try
+      PaintHead(0, -1); PaintHead(1, -1); PaintMark(FramesMark);
+    except
+    end;
   end;
   if not Busy then
     StopTick;
 end;
 
 procedure StartHead(I: Integer; Text: String);
-var
-  K: Integer;
 begin
   HeadText[I] := Text;
   if not Motion then
@@ -499,8 +523,6 @@ begin
     PaintHead(I, -1);
     exit;
   end;
-  for K := 0 to 31 do
-    HeadThr[K] := Random(40);
   HeadFrame[I] := 0;
   PaintHead(I, 0);
   if TimerId = 0 then
@@ -526,23 +548,13 @@ begin
   Result.Bitmap.Canvas.FillRect(Rect(0, 0, Width, Height));
 end;
 
-procedure Plain(Page: TWinControl);
-var
-  I: Integer;
-begin
-  for I := 0 to Page.ControlCount - 1 do
-  begin
-    if Page.Controls[I] is TNewStaticText then
-      TNewStaticText(Page.Controls[I]).Font.Color := PInk;
-  end;
-end;
-
 procedure InitializeWizard;
 var
   I, W, H: Integer;
   Pg: TNewNotebookPage;
   Bottom: Integer;
 begin
+  FillBayer;
   InitLook;
   MarkFrame := -1; HeadFrame[0] := -1; HeadFrame[1] := -1;
   if not Contrast then
@@ -589,7 +601,7 @@ begin
     Font.Name := 'Arial';
     Font.Size := 10;
     Font.Color := PInk;
-    Caption := 'Press Install. Spine starts with Windows, tells you when there is an update and connects itself to Claude if Claude is on this PC.';
+    Caption := SetupMessage(msgReadyLabel2b);
     SetBounds(ScaleX(26), ScaleY(150), W - ScaleX(60), ScaleY(60));
   end;
   PaintHead(0, -1);
@@ -657,16 +669,30 @@ begin
       Part := 100;
     BarDone[I] := Part;
   end;
-  PaintBars(False);
-  if (CurProgress >= MaxProgress) and (HeadText[1] <> 'installed') then
-    StartHead(1, 'installed');
+  PaintBars;
 end;
 
 // Put it back the way it was: running in the background.
 procedure CurStepChanged(Step: TSetupStep);
 var
-  Code: Integer;
+  Code, I: Integer;
 begin
+  // Everything is done (Spine has already been opened by [Run]): "installed" lands and is drawn one letter after another (the window is held for about a second).
+  // This only holds the installer window, never Spine, and never a silent run.
+  if (Step = ssDone) and Motion and not WizardSilent then
+  begin
+    StopTick;
+    HeadText[1] := 'installed';
+    for I := 0 to HeadLast(1) do
+    begin
+      PaintHead(1, I);
+      HeadImg[1].Repaint;
+      Sleep(42);
+    end;
+    HeadFrame[1] := -1;
+    PaintHead(1, -1);
+    Sleep(350);
+  end;
 #ifdef Preview
   exit;
 #endif
@@ -722,6 +748,9 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usPostUninstall then
     RemoveProgram;
+#ifdef Preview
+  exit;
+#endif
   if (Step = usPostUninstall) and not UninstallSilent then
     if MsgBox('Also delete your Spine run history, logs and settings?' + #13#10 + #13#10 + 'Choose No to keep them for next time. Either way, Spine forgets which folders Claude may build in.',
               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
