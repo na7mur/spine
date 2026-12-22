@@ -1251,6 +1251,14 @@ fn main_page(c: &Canvas, s: &State) {
         };
         let took = item["seconds"].as_f64();
         let usual = item["usual"].as_f64().filter(|u| *u > 0.0);
+        // The step being worked on and those still to come read as minutes and seconds, like a clock.
+        let stamp = |t: f64| {
+            if state == "running" && (kind == "now" || kind == "todo") {
+                format!("{}:{:02}", t as u64 / 60, t as u64 % 60)
+            } else {
+                span(t)
+            }
+        };
         let fill = match (kind, took, usual) {
             ("done", _, _) => 100.0,
             ("now" | "failed", Some(t), Some(u)) => (100.0 * t / u).min(100.0) as f32,
@@ -1263,8 +1271,8 @@ fn main_page(c: &Canvas, s: &State) {
             y,
             &plain_step(item["name"].as_str().unwrap_or("")),
             fill,
-            &took.map_or("\u{2013}".to_string(), span),
-            &usual.map_or("\u{2013}".to_string(), span),
+            &took.map_or("\u{2013}".to_string(), &stamp),
+            &usual.map_or("\u{2013}".to_string(), &stamp),
         );
         y += 26.0;
     }
