@@ -234,6 +234,11 @@ GOOD_LOGS = [
 
 # Findings of the outside reviews that let a failed or empty run pass: each must now be doubted.
 DOUBTED = {
+    "W12 vitest without a colon": ("python ci.py", " Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 4 passed (5)\n", ""),
+    "W12 dotnet": ("python ci.py", "Failed!  - Failed:     1, Passed:     4, Skipped:     0, Total:     5\n", ""),
+    "W12 maven": ("python ci.py", "[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0\n", ""),
+    "W12 maven errors": ("python ci.py", "[ERROR] Tests run: 3, Failures: 0, Errors: 2, Skipped: 0\n", ""),
+    "W12 go": ("python ci.py", "FAIL\texample.com/pkg\t0.012s\n", ""),
     "R2-02 skipped-only second suite": ("pytest -q a && pytest -q b", "1 passed in 0.01s\n1 skipped in 0.01s\n", ""),
     "R2-03 count with no verdict": ("python -m unittest", "", "Ran 1 test in 0.03s\n"),
     "R2-04 more skips than tests": ("python -m unittest", "", "Ran 1 test in 0.03s\n\nOK (skipped=2)\n"),
@@ -262,6 +267,9 @@ DOUBTED = {
 
 # Words that look like trouble but are not: these must stay quiet.
 CALM = {
+    "W12 nothing failed in vitest": ("python ci.py", "      Tests  0 failed | 5 passed (5)\n5 passed in 0.1s\n", ""),
+    "W12 nothing failed in dotnet": ("python ci.py", "Passed!  - Failed:     0, Passed:     5, Skipped:     0, Total:     5\n5 passed in 0.1s\n", ""),
+    "W12 maven with no failures": ("python ci.py", "[ERROR] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n3 passed in 0.1s\n", ""),
     "R2-13 version in quotes": ('cmd.exe /d /c "python -m pytest --version"', "pytest 8.0.0\n", ""),
     "R2-14 runner name as data": ('python ok.py "v&pytest"', "ok\n", ""),
     "R2-14 cargo package called test": ("cargo build --package test", "Finished\n", ""),
