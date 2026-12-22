@@ -139,7 +139,9 @@ def wait(minutes: float) -> int:
                             + found.get("lines", []) + [f"log: {found['log']}"]))
             return 1
         if stalls - first[1] or done:
-            print(short(ask("/view?run=" + next(iter(done), ""))))
+            # One that did not pass is the one to show, so what is shown and what is returned agree.
+            shown = next((k for k, v in done.items() if v != "passed"), next(iter(done), ""))
+            print(short(ask("/view?run=" + shown)))
             return 1 if {"stopped", "unsure", "ended"} & set(done.values()) else 0
     print("Nothing new.\n" + short(ask("/view")))
     return 2
@@ -231,8 +233,10 @@ def plan(folder: str) -> dict:
         path = Path(name)
         found = []
         if path.suffix == ".py" and not config.get("rules"):
-            found = [path] if path.name.startswith("test_") else list(root.glob(f"**/test_{path.stem}.py"))[:5]
+            found = [path] if path.name.startswith("test_") else sorted(root.glob(f"**/test_{path.stem}.py"))
             found = [str(f.relative_to(root) if f.is_absolute() else f).replace("\\", "/") for f in found if (root / f).exists()]
+        if len(found) > 100:                        # too many to put on one command line: say so, never drop quietly
+            found = []
         tests += found
         if not found:
             uncovered.append(name)
@@ -290,8 +294,8 @@ def run_affected(folder: str) -> int:
         partial = note if todo["not_covered"] else ""
         # The commands are the project owner's own, from .spine.json, so they run through the shell.
         # `sticky` is saved before the command starts, so a killed one cannot resume into a full pass.
-        code = run_watched(folder, command, "affected", partial=partial, more=True, sticky=note,
-                           pending=number < len(todo["commands"]))
+        code = run_watched(folder, command, "affected", key=f"{Path(folder).resolve()}|affected", partial=partial, more=True,
+                           sticky=note, pending=number < len(todo["commands"]))
         if code:
             return code
     if todo["not_covered"]:
@@ -317,7 +321,7 @@ def from_monitor(log_name: str) -> dict | None:
 def tree_state(folder: str) -> str:
     """A fingerprint of the code as it is now; empty outside git.  Finished steps only count while it is the same."""
     out = b""
-    for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"]):
+    for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"], ["ls-files", "--others", "--exclude-standard", "-z"]):
         try:
             done = subprocess.run(["git", "-C", folder, *args], capture_output=True, creationflags=NO_WINDOW)
         except OSError:
@@ -325,6 +329,17 @@ def tree_state(folder: str) -> str:
         if done.returncode:
             return ""
         out += done.stdout
+    # An edited file git has never seen does not show in any of that: what is in it counts too.
+    new = [n for n in done.stdout.split(b"\0") if n]
+    if len(new) > 2000:
+        return ""                                   # too many to tell: reuse nothing
+    for name in new:
+        try:
+            path = Path(folder, name.decode("utf-8", "replace"))
+            size = path.stat().st_size
+            out += hashlib.sha256(path.read_bytes() if size <= 2_000_000 else f"{size}:{path.stat().st_mtime_ns}".encode()).digest()
+        except OSError:
+            return ""
     return hashlib.sha256(out).hexdigest()
 
 
@@ -336,17 +351,53 @@ def checkpoints() -> dict:
         return {}
 
 
+class FileLock:
+    """One writer at a time for a short read-merge-write; never held while a command runs.  A lock that cannot be had
+    is skipped: losing a checkpoint is better than stopping a run."""
+
+    def __init__(self, path: Path):
+        self.path, self.file = path, None
+
+    def __enter__(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.file = open(self.path, "a+b")
+            if os.name == "nt":
+                import msvcrt
+                self.file.seek(0)
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file, fcntl.LOCK_EX)
+        except (OSError, ImportError):
+            self.__exit__()
+        return self
+
+    def __exit__(self, *_):
+        if self.file:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    self.file.seek(0)
+                    msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            self.file.close()
+            self.file = None
+
+
 def save_checkpoint(key: str, entry: dict):
-    saved = checkpoints()
-    saved.pop(key, None)
-    saved[key] = entry
     DATA.mkdir(parents=True, exist_ok=True)
     spare = DATA / f"checkpoints.{os.getpid()}.tmp"
-    try:
-        spare.write_text(json.dumps(dict(list(saved.items())[-40:]), indent=1), "utf-8")
-        slowness.replace(spare, DATA / "checkpoints.json")
-    except OSError:
-        spare.unlink(missing_ok=True)               # losing resume data must not change the run's outcome
+    with FileLock(DATA / "checkpoints.lock"):
+        saved = checkpoints()
+        saved.pop(key, None)
+        saved[key] = entry
+        try:
+            spare.write_text(json.dumps(dict(list(saved.items())[-40:]), indent=1), "utf-8")
+            slowness.replace(spare, DATA / "checkpoints.json")
+        except OSError:
+            spare.unlink(missing_ok=True)           # losing resume data must not change the run's outcome
 
 
 def reached(log: Path) -> tuple[list[str], list[str]]:
@@ -357,20 +408,26 @@ def reached(log: Path) -> tuple[list[str], list[str]]:
             text += path.read_text("utf-8", "replace") + "\n"
         except OSError:
             pass
-    steps = re.findall(r"^\[time\] (.+?): \d+:\d+", text, re.M)
-    failed = re.findall(r"^FAILED (\S+)", text, re.M) + re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)
+    steps = re.findall(r"^\[time\] (.+?): \d+:\d+[ \t]*$", text, re.M)
+    # A test's name, up to pytest's " - reason"; "FAILED (failures=1)" is unittest's total, not a test.
+    failed = re.findall(r"^FAILED (?!\()(.+?)(?: - .*)?\s*$", text, re.M) + re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)
     return list(dict.fromkeys(steps)), list(dict.fromkeys(failed))
 
 
 def narrowed(command: list[str] | str, failed: list[str]) -> list[str] | str:
     """The same command, running only what failed, where the test tool can do that."""
-    words = command if isinstance(command, str) else " ".join(command)
+    words = command if isinstance(command, str) else subprocess.list2cmdline(command)
     if not failed:
         return command
-    if "pytest" in words and "--last-failed" not in words:
+    # Only a command that is one known runner and nothing else: an option added to anything more could reach the wrong program.
+    steps = words_of(words)
+    if len(steps) != 1 or len(steps[0]) != 1:
+        return command
+    tools, listing, _ = tools_of(steps[0][0])
+    if tools == ["pytest"] and "--last-failed" not in words:
         return f"{command} --last-failed" if isinstance(command, str) else [*command, "--last-failed"]
     names = [f for f in failed if re.fullmatch(r"[\w:]+", f)][:30]
-    if "cargo" in words and "test" in words and "--" not in words.split() and names:
+    if tools == ["cargo"] and "--" not in steps[0][0] and names:
         return f"{command} -- {' '.join(names)}" if isinstance(command, str) else [*command, "--", *names]
     return command
 
@@ -785,7 +842,8 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     explicit_name = name
     name = name or " ".join([Path(command[0]).stem] + [a for a in command[1:] if a != "-m"])
     here = str(Path(folder).resolve())
-    key = key or f"{here}|{name}"
+    # Two different commands under one label are two checkpoints: a pass of one must not hide the failure of the other.
+    key = key or f"{here}|{name}|{hashlib.sha256(str(command).encode()).hexdigest()[:8]}"
     # Written before the run starts, so a run that is killed can still be resumed.
     entry = {"folder": here, "name": name, "command": command, "state": tree_state(here), "done": done or [],
              "failed": [], "exit": None, "when": time.strftime("%Y-%m-%d %H:%M"), "sticky": sticky, "pending": pending}
@@ -825,7 +883,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     steps, failures = reached(log)
     # Asked before anything is recorded: the monitor reads more than this script does.
     seen = from_monitor(log.name) or {}
-    if not code and not unproven and seen.get("state") == "unsure":
+    if not code and not unproven and seen.get("state") in ("unsure", "stopped", "ended"):
         wrong = unproven = str(seen.get("diagnosis", {}).get("why") or "The monitor saw a failure in the output.")
     # The state is taken again: a build may write files, and what was built is what counts.
     # An unproven run is not a passed one, and none of its steps count as done.

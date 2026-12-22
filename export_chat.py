@@ -114,13 +114,23 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(given.out)
     out.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    chat = out / f"chat-{stamp}.md"
-    chat.write_text("# Chat export\n\n" + "\n\n".join(clean(b) for b in blocks) + "\n", "utf-8")
+    # Reserved, never replaced: two exports in the same second get their own names (and their own bundle).
+    for n in range(1000):
+        stamp = f"{stamp.split('+')[0]}+{n}" if n else stamp
+        chat = out / f"chat-{stamp}.md"
+        try:
+            with open(chat, "x", encoding="utf-8") as f:
+                f.write("# Chat export\n\n" + "\n\n".join(clean(b) for b in blocks) + "\n")
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise SystemExit("Could not find a free name for the export.")
     print(f"chat: {chat}")
     if not given.files:
         return 0
     bundle, taken, left = out / f"chat-{stamp}-files.zip", set(), []
-    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(bundle, "x", zipfile.ZIP_DEFLATED) as z:
         for name in files:
             f = Path(name)
             try:
