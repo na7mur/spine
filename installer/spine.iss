@@ -1,6 +1,6 @@
 ; Spine. Copyright (c) 2026 Red CodeK, part of Spine. All rights reserved.
 ; Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
-#define Version "0.8.0"
+#define Version "0.8.1"
 #define Brand "Red CodeK"
 
 [Setup]
