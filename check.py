@@ -406,16 +406,32 @@ def save_checkpoint(key: str, entry: dict):
 
 
 def reached(log: Path) -> tuple[list[str], list[str]]:
-    """(steps the log says finished, tests it says failed).  A build prints a step's time line once it succeeded."""
-    text = ""
+    """(steps the log says finished, tests it says failed).  A build prints a step's time line once it succeeded.
+    Read a line at a time: a log of a gigabyte must not need gigabytes here."""
+    steps: list[str] = []
+    failed: list[str] = []
     for path in (log, log.with_suffix(".err")):
         try:
-            text += path.read_text("utf-8", "replace") + "\n"
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                more = False                        # the rest of a line longer than the limit is not a new line
+                while True:
+                    line = f.readline(1_000_000)
+                    if not line:
+                        break
+                    was_more, more = more, not line.endswith("\n")
+                    if was_more:
+                        continue
+                    line = line.rstrip("\n")
+                    found = re.match(r"\[time\] (.+?): \d+:\d+[ \t]*$", line)
+                    if found:
+                        steps.append(found[1])
+                        continue
+                    # A test's name, up to pytest's " - reason"; "FAILED (failures=1)" is unittest's total, not a test.
+                    found = re.match(r"FAILED (?!\()(.+?)(?: - .*)?\s*$", line) or re.match(r"test (\S+) \.\.\. FAILED", line)
+                    if found:
+                        failed.append(found[1][:300])
         except OSError:
             pass
-    steps = re.findall(r"^\[time\] (.+?): \d+:\d+[ \t]*$", text, re.M)
-    # A test's name, up to pytest's " - reason"; "FAILED (failures=1)" is unittest's total, not a test.
-    failed = re.findall(r"^FAILED (?!\()(.+?)(?: - .*)?\s*$", text, re.M) + re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)
     return list(dict.fromkeys(steps)), list(dict.fromkeys(failed))
 
 
