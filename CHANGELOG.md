@@ -6,7 +6,7 @@ Every version has its own release on the Releases page. Newest first. The short 
 **In short:** Spine has a new, plainer look in its windows and web page, and four small fixes.
 
 What changed:
-- **New look.** Light or dark by your Windows setting, one plain typeface, thin flat progress bars, square buttons, and a mark beside every result (play, check, cross, question) so it never depends on colour alone. Each task keeps its own colour. The web page matches the windows.
+- **New look.** Light or dark by your Windows setting, one plain typeface, thin flat progress bars, slightly rounded buttons, and a mark beside every result (play, check, cross, question) so it never depends on colour alone. Each task keeps its own colour. The web page matches the windows.
 - **Plain step names in the web page.** A step that was only a raw command now reads "Running python" instead of the whole command line; the spacing between name, bar and times is wider.
 - **Nothing full when Spine is stopped.** A stopped Spine no longer shows a full grey bar that looked like a result.
 - **Hold to stop.** The Stop button in the window needs a short hold (the red line shows it filling), so a stray click cannot end the monitor. The tab underline slides between tabs, and the arrow keys and 1 to 4 change tab. With Windows set to reduce animation, none of this moves.
