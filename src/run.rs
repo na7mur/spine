@@ -990,6 +990,8 @@ pub struct Run {
     pub extra: Vec<regex::Regex>,
     /// The newest thing the run wrote, for a run whose steps say little.
     last_line: String,
+    /// The line written before it, so the window can show two.
+    prev_line: String,
     /// How many tests the runner said it would run.
     expected: usize,
     /// The wrapper promised to write `<log>.done` when the command really ends.
@@ -1086,6 +1088,7 @@ impl Run {
             project: None,
             extra: vec![],
             last_line: String::new(),
+            prev_line: String::new(),
             expected: 0,
             // The wrapper's own log names promise a receipt, even to a monitor that starts watching late.
             receipted: re!(r"^check-\d{8}-\d{6}-[0-9a-f]{16}$").is_match(&stem),
@@ -1358,6 +1361,7 @@ impl Run {
             return;
         }
         self.last_summary = false;
+        self.prev_line = std::mem::take(&mut self.last_line);
         self.last_line = cut(text, 200).to_string();
         if let Some(c) = re!(r"^(?:collecting[ .]*)?collected (\d+) items?").captures(text) {
             self.expected = c[1].parse().unwrap_or(0);
@@ -2127,7 +2131,7 @@ impl Run {
             broke
         };
         let mut data = json!({
-            "last_line": self.last_line, "counter": self.counter(),
+            "last_line": self.last_line, "prev_line": self.prev_line, "counter": self.counter(),
             "id": self.id, "state": self.state.name(), "kind": self.kind, "log": self.path.to_string_lossy(),
             "started": self.created, "elapsed": round(elapsed),
             "step": step, "tests": {"done": self.done + self.partial_done, "failed": self.tests_failed()},

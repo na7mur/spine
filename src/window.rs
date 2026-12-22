@@ -799,7 +799,13 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
         bar(c, 292.0, y, 80.0, 6.0, part, tone);
         let figure = t["seconds"]
             .as_f64()
-            .map(span)
+            .map(|x| {
+                if t["state"] == "active" {
+                    mmss(x)
+                } else {
+                    dur(x)
+                }
+            })
             .or_else(|| match (t["done"].as_u64(), t["total"].as_u64()) {
                 (Some(d), Some(n)) => Some(format!("{d}/{n}")),
                 _ => None,
@@ -859,7 +865,7 @@ fn overview(c: &Canvas, s: &State, tasks: &[Value]) {
                 "unsure" => "was not proven",
                 _ => "ended",
             };
-            format!("{name} {how}{at}, took {}.", span(took))
+            format!("{name} {how}{at}, took {}.", dur(took))
         }
         None => "Nothing has finished yet.".to_string(),
     };
@@ -1072,12 +1078,12 @@ fn main_page(c: &Canvas, s: &State) {
             sentence(&plain_step(run["step"].as_str().unwrap_or("")))
         };
         let done = steps.iter().filter(|x| x["state"] == "done").count();
-        let sofar = span(run["elapsed"].as_f64().unwrap_or(0.0));
+        let sofar = mmss(run["elapsed"].as_f64().unwrap_or(0.0));
         let sub = match run["left"].as_f64().filter(|l| *l >= 1.0 && !unknown(run)) {
             Some(left) => format!(
                 "{done} of {} steps \u{b7} {sofar} so far, usually {}",
                 steps.len(),
-                span(run["elapsed"].as_f64().unwrap_or(0.0) + left)
+                mmss(run["elapsed"].as_f64().unwrap_or(0.0) + left)
             ),
             None => format!("{done} of {} steps \u{b7} running {sofar}", steps.len()),
         };
@@ -1105,7 +1111,7 @@ fn main_page(c: &Canvas, s: &State) {
             .as_f64()
             .map(|at| format!("Finished {} \u{b7} ", clock(at + elapsed)))
             .unwrap_or_default();
-        (head, format!("{when}took {}", span(elapsed)))
+        (head, format!("{when}took {}", dur(elapsed)))
     };
     c.text_in(
         (24.0, top + 56.0),
@@ -1193,11 +1199,24 @@ fn main_page(c: &Canvas, s: &State) {
     }
     // While it runs, what it last wrote sits above the steps.
     if state == "running" {
-        let last = run["last_line"].as_str().unwrap_or("").trim();
-        if !last.is_empty() {
+        let lines: Vec<&str> = ["prev_line", "last_line"]
+            .iter()
+            .filter_map(|k| run[*k].as_str())
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !lines.is_empty() {
             label(c, y, "latest output", p.ink);
-            c.text_in((24.0, y + 21.0), &short(last, 58), 11.5, p.mute, Face::Mono);
-            y += 48.0;
+            for (i, l) in lines.iter().enumerate() {
+                c.text_in(
+                    (24.0, y + 21.0 + i as f32 * 17.0),
+                    &short(l, 58),
+                    11.5,
+                    p.mute,
+                    Face::Mono,
+                );
+            }
+            y += 36.0 + lines.len() as f32 * 17.0;
         }
     }
     // The first error, in a soft panel, with where it is.
@@ -1254,9 +1273,9 @@ fn main_page(c: &Canvas, s: &State) {
         // The step being worked on and those still to come read as minutes and seconds, like a clock.
         let stamp = |t: f64| {
             if state == "running" && (kind == "now" || kind == "todo") {
-                format!("{}:{:02}", t as u64 / 60, t as u64 % 60)
+                mmss(t)
             } else {
-                span(t)
+                dur(t)
             }
         };
         let fill = match (kind, took, usual) {
@@ -1288,6 +1307,21 @@ fn main_page(c: &Canvas, s: &State) {
                 );
             }
         }
+    }
+}
+
+/// Minutes and seconds like a clock: 0:42, 1:10.
+fn mmss(seconds: f64) -> String {
+    let s = seconds.max(0.0).round() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// A finished time: seconds under a minute (38s), a clock reading after (1:14).
+fn dur(seconds: f64) -> String {
+    if seconds < 59.5 {
+        format!("{}s", seconds.max(0.0).round() as u64)
+    } else {
+        mmss(seconds)
     }
 }
 
