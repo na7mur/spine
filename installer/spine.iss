@@ -37,7 +37,11 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=no
 DisableFinishedPage=yes
+#ifdef PreviewLightStyle
+WizardStyle=modern
+#else
 WizardStyle=modern dynamic
+#endif
 WizardImageFile=..\assets\wizard.bmp
 WizardSmallImageFile=..\assets\small.bmp
 SetupIconFile=..\assets\spine.ico
@@ -228,6 +232,9 @@ end;
 // Text lands letter by letter through an 8x8 Bayer dither; the mark comes in the same way; the progress bars have a dithered leading edge.  Only plain drawing and one timer: nothing is unpacked or
 // started.  Silent installs, a high contrast theme and Windows' "animation effects off" show the finished picture at once.
 type
+  TMsgBuf = record               // 48 bytes: room for a MSG on 32 and 64 bit
+    A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11: Integer;
+  end;
   THighContrast = record
     cbSize, dwFlags, lpszDefaultScheme: LongWord;
   end;
@@ -242,6 +249,7 @@ var
   HeadBuf: array[0..1] of TBitmap;           // drawn here first, then copied across in one go
   MarkBuf: TBitmap;
   HeadText: array[0..1] of String;
+  HeadKeep: array[0..1] of Integer;          // letters the new word shares with the old one: they stay, only the rest dithers in
   HeadPx: array[0..1] of Integer;
   HeadFrame: array[0..1] of Integer;         // 0..FramesHead while it plays, -1 once it has landed
   BayerTab: array[0..63] of Integer;
@@ -250,6 +258,8 @@ var
   SubLabel: TNewStaticText;
   TimerId: LongWord;
   ReadyStarted, InstallStarted: Boolean;
+  StepLabel: TNewStaticText;
+  StepShownAt, WaitBudget: Integer;   // when the current line appeared; how much waiting is left (ms) for the whole install
 
 const
   HeadDur = 6;            // frames one letter takes to dither in; a letter starts every 1-2 frames after the one before
@@ -266,6 +276,10 @@ end;
 #endif
 
 function GetSysColor(Index: Integer): Integer; external 'GetSysColor@user32.dll stdcall';
+function PeekMessage(var Msg: TMsgBuf; Wnd, Min, Max, Remove: LongWord): LongWord; external 'PeekMessageW@user32.dll stdcall';
+function TranslateMessage(var Msg: TMsgBuf): LongWord; external 'TranslateMessage@user32.dll stdcall';
+function DispatchMessage(var Msg: TMsgBuf): Integer; external 'DispatchMessageW@user32.dll stdcall';
+function GetTickCount: LongWord; external 'GetTickCount@kernel32.dll stdcall';
 function SetTimer(Wnd, Id, Elapse, Proc: LongWord): LongWord; external 'SetTimer@user32.dll stdcall';
 function KillTimer(Wnd, Id: LongWord): LongWord; external 'KillTimer@user32.dll stdcall';
 function SpiFlag(Action, Param: LongWord; var Data: Integer; Flags: LongWord): LongWord; external 'SystemParametersInfoW@user32.dll stdcall';
@@ -367,8 +381,10 @@ begin
     L := 64;
     if Frame >= 0 then
     begin
-      Start := (K - 1) * Stagger;
+      Start := (K - HeadKeep[I] - 1) * Stagger;
       L := ((Frame - Start) * 64) div HeadDur;
+      if K <= HeadKeep[I] then
+        L := 64;
       if L < 0 then L := 0;
       if L > 64 then L := 64;
     end;
@@ -456,6 +472,44 @@ begin
       Fills[I].Width := W * BarDone[I] div 100;
 end;
 
+// Lets the window answer (move, redraw, the timer) while the installer waits: a Sleep alone would make it look frozen.
+procedure Pump;
+var
+  Msg: TMsgBuf;
+begin
+  while PeekMessage(Msg, 0, 0, 0, 1) <> 0 do
+  begin
+    TranslateMessage(Msg);
+    DispatchMessage(Msg);
+  end;
+end;
+
+// One plain line for the step that is really being done.  A step that is over in no time still stays readable for a moment,
+// and all such waiting together is capped at one second; a quiet install never waits and draws nothing.
+procedure ShowStep(Text: String);
+var
+  Wait: Integer;
+begin
+  if not Motion then
+    exit;
+  if StepLabel.Caption <> '' then
+  begin
+    Wait := 260 - (Integer(GetTickCount) - StepShownAt);
+    if Wait > WaitBudget then
+      Wait := WaitBudget;
+    while Wait > 0 do
+    begin
+      Pump;
+      Sleep(10);
+      Wait := Wait - 10;
+      WaitBudget := WaitBudget - 10;
+    end;
+  end;
+  StepLabel.Caption := Text;
+  StepShownAt := Integer(GetTickCount);
+  Pump;
+end;
+
 procedure StopTick;
 begin
   if TimerId <> 0 then
@@ -472,7 +526,9 @@ begin
   Stagger := 12 div Length(HeadText[I]);
   if Stagger < 1 then
     Stagger := 1;
-  Result := (Length(HeadText[I]) - 1) * Stagger + HeadDur;
+  Result := (Length(HeadText[I]) - HeadKeep[I] - 1) * Stagger + HeadDur;
+  if Result < HeadDur then
+    Result := HeadDur;
 end;
 
 procedure Tick(Wnd, Msg, Id, Time: LongWord);
@@ -514,8 +570,14 @@ begin
     StopTick;
 end;
 
-procedure StartHead(I: Integer; Text: String);
+procedure StartHead(I: Integer; Text: String; KeepSame: Boolean);
+var
+  K: Integer;
 begin
+  HeadKeep[I] := 0;
+  for K := 1 to Length(Text) do
+    if KeepSame and (K <= Length(HeadText[I])) and (Copy(Text, K, 1) = Copy(HeadText[I], K, 1)) and (HeadKeep[I] = K - 1) then
+      HeadKeep[I] := K;
   HeadText[I] := Text;
   if not Motion then
   begin
@@ -563,9 +625,7 @@ begin
     WizardForm.InnerPage.Color := PBg;
     WizardForm.ReadyPage.Color := PBg;
     WizardForm.InstallingPage.Color := PBg;
-    WizardForm.ReadyLabel.Font.Color := PInk;
-    WizardForm.StatusLabel.Font.Color := PInk;
-    WizardForm.FileNameLabel.Font.Color := PMute;
+    // Text and background of the two status lines are set outright, so they are right whatever the window theme does.
   end;
   // No header strip: the page speaks for itself.
   WizardForm.MainPanel.Visible := False;
@@ -613,8 +673,21 @@ begin
   HeadImg[1] := NewImage(Pg, ScaleX(24), ScaleY(28), ScaleX(300), ScaleY(44));
   HeadBuf[1] := NewBuf(ScaleX(300), ScaleY(44));
   HeadText[1] := 'installing';
-  WizardForm.StatusLabel.SetBounds(ScaleX(26), ScaleY(84), W - ScaleX(60), ScaleY(18));
-  WizardForm.FileNameLabel.SetBounds(ScaleX(26), ScaleY(102), W - ScaleX(60), ScaleY(18));
+  // Inno's own two lines (the step and the path of the file being copied) are hidden: the path is a personal folder and
+  // names spine.exe for nearly the whole copy.  The real steps are named instead (full paths stay in the setup log).
+  WizardForm.StatusLabel.Visible := False;
+  WizardForm.FileNameLabel.Visible := False;
+  StepLabel := TNewStaticText.Create(WizardForm);
+  StepLabel.Parent := Pg;
+  StepLabel.AutoSize := False;
+  StepLabel.StyleElements := [];
+  StepLabel.Color := PBg;
+  StepLabel.Font.Name := 'Arial';
+  StepLabel.Font.Size := 10;
+  StepLabel.Font.Color := PInk;
+  StepLabel.SetBounds(ScaleX(26), ScaleY(90), W - ScaleX(60), ScaleY(22));
+  StepLabel.Caption := '';
+  WaitBudget := 1000;
   WizardForm.ProgressGauge.Visible := False;
   for I := 0 to 4 do
   begin
@@ -638,12 +711,15 @@ begin
       if TimerId = 0 then
         TimerId := SetTimer(0, 0, 42, CreateCallback(@Tick));
     end;
-    StartHead(0, 'spine');
+    StartHead(0, 'spine', False);
   end;
   if (CurPageID = wpInstalling) and not InstallStarted then
   begin
     InstallStarted := True;
-    StartHead(1, 'installing');
+    StartHead(1, 'installing', False);
+    BarDone[0] := 100;      // the old Spine was closed before this page (PrepareToInstall)
+    PaintBars;
+    ShowStep('Closing the old Spine');
   end;
 end;
 
@@ -652,56 +728,75 @@ begin
   StopTick;
 end;
 
+// The five bars are the five real steps: closing the old Spine, copying, the Claude connector and starting Spine,
+// making sure one Spine runs, done.  A bar fills only when its step is finished.
 procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
-var
-  I, Part, Done: Integer;
 begin
   if MaxProgress <= 0 then
     exit;
-  // 500 steps over the whole copy, 100 to a bar.
-  Done := Round(500.0 * CurProgress / MaxProgress);
-  for I := 0 to 4 do
-  begin
-    Part := Done - I * 100;
-    if Part < 0 then
-      Part := 0;
-    if Part > 100 then
-      Part := 100;
-    BarDone[I] := Part;
-  end;
+  BarDone[1] := Round(100.0 * CurProgress / MaxProgress);
+  if BarDone[1] > 100 then
+    BarDone[1] := 100;
   PaintBars;
+  if CurProgress >= MaxProgress then
+    ShowStep('Adding the Claude connector and starting Spine');   // the [Run] entries are next
 end;
 
 // Put it back the way it was: running in the background.
+// Waits without freezing the window.
+procedure Wait(Ms: Integer);
+var
+  I: Integer;
+begin
+  for I := 1 to Ms div 10 do
+  begin
+    if Motion then
+      Pump;
+    Sleep(10);
+  end;
+end;
+
+// The last moment: every bar full, "installed" lands letter by letter and stays for a beat.  It only holds the installer
+// window (Spine has already been opened by [Run]), and never a quiet install.
+procedure FinishLook;
+var
+  I: Integer;
+begin
+  BarDone[3] := 100; BarDone[4] := 100;
+  PaintBars;
+  ShowStep('Done');
+  StartHead(1, 'installed', True);
+  for I := 1 to 100 do               // up to 1 s for the letters to land
+  begin
+    Pump;
+    Sleep(10);
+    if HeadFrame[1] < 0 then
+      break;
+  end;
+  Wait(350);                          // then a beat to read it
+#ifdef Preview
+  if WizardParams('HOLD') then
+    Wait(3000);
+#endif
+end;
+
 procedure CurStepChanged(Step: TSetupStep);
 var
-  Code, I: Integer;
+  Code: Integer;
 begin
-  // Everything is done (Spine has already been opened by [Run]): "installed" lands and is drawn one letter after another (the window is held for about a second).
-  // This only holds the installer window, never Spine, and never a silent run.
-  if (Step = ssDone) and Motion and not WizardSilent then
-  begin
-    StopTick;
-    HeadText[1] := 'installed';
-    for I := 0 to HeadLast(1) do
-    begin
-      PaintHead(1, I);
-      HeadImg[1].Repaint;
-      Sleep(42);
-    end;
-    HeadFrame[1] := -1;
-    PaintHead(1, -1);
-    Sleep(350);
-  end;
-#ifdef Preview
-  exit;
-#endif
+  if Step = ssInstall then
+    ShowStep('Copying Spine');
   if Step <> ssPostInstall then
     exit;
+  // The [Run] entries (connector, opening Spine) have finished.
+  BarDone[1] := 100; BarDone[2] := 100;
+  PaintBars;
+  ShowStep('Making sure only one Spine runs');
+#ifndef Preview
   // Something may have started the old program again while the files were copied; the new one would
   // then give way to it.  The new program stops whatever answers before it starts.
   Exec(ExpandConstant('{app}\spine.exe'), '--stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Sleep(800);
+  Wait(800);
   // A normal install opens Spine from [Run]; only a quiet update starts it here.
   if WizardSilent then
   begin
@@ -710,6 +805,9 @@ begin
     if WindowWasOpen then
       Exec(ExpandConstant('{app}\spine.exe'), '', '', SW_SHOW, ewNoWait, Code);
   end;
+#endif
+  if Motion then
+    FinishLook;
 end;
 
 function InitializeUninstall: Boolean;
