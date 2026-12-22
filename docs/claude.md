@@ -57,7 +57,7 @@ off until *you* allow a folder, once, from a command line:
 Claude can then start only the named commands in that project's trusted `.spine.json` (`full`, or the keys under
 `commands`). To let it run any command in a folder, add `--any-command`. `--disallow` removes a folder and `--allowed`
 lists them. Claude cannot change this list: only you can, here. At most three runs go at once. Spine itself never
-deletes a file (a command you allow runs as you, so allow only what you trust). Starting or stopping a run needs a key
+deletes your files; it only trims its own old logs and error files in its own data folder (a command you allow runs as you, so allow only what you trust). Starting or stopping a run needs a key
 kept in your Spine data folder, so only programs on this PC that can read it can do that. When a run Claude started
 ends, anything the command left running ends with it. After you press Stop, Spine stays stopped until Claude calls the
 service tool's `start`.
@@ -66,5 +66,7 @@ Because the client may be someone else's service, every answer has paths, file a
 addresses, your user name, your `hide_words` and quoted source lines taken out. This is pattern
 matching, so treat it as a safety net, not a guarantee.
 
-Plain HTTP works too: `GET http://127.0.0.1:8765/help` (or the port in the `port` file). HTTP answers are not scrubbed
-beyond your user name, and only your own PC can reach them.
+Plain HTTP works too: `GET http://127.0.0.1:8765/help` (or the port in the `port` file). HTTP answers hide passwords, keys and tokens
+the build printed and your user name, but not paths or test names, and only programs on your own PC can reach them
+(on a PC with several Windows accounts, that includes programs of the other accounts). A connected Claude can also follow
+any local `.log`, `.err` or `.out` file with `watch_log`, and read its error lines (scrubbed as above).
