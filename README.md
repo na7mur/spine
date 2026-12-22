@@ -18,6 +18,7 @@ Spine 0.9.0 with demo data. Light or dark follows your Windows setting.
 - **A window per task.** Each to-do list or build in its own colour.
 - **Honest verdicts.** Exit 0 with no tests run is *Not proven*, not Passed.
 - **Less AI usage.** Claude is woken on failure or finish instead of watching.
+- **Light or dark.** Follows Windows, or press the link beside the title to pick one yourself (`Auto` goes back).
 - **Stays on your PC.** `127.0.0.1` only. No account, nothing uploaded.
 
 ## Install
@@ -68,7 +69,7 @@ Spine reads what a command printed and how it ended. It can say "Not proven" whe
 
 - **Unknown test runners.** It counts results for pytest, unittest, cargo test and Playwright, and catches the "found no tests" message of jest, vitest, mocha, dotnet, ctest and nextest. For any other runner it trusts the exit code.
 - **Pipelines and background workers.** After `| tail`, `|| true` or a detached worker, the exit code belongs to the last piece and the real test run may never reach the log. Spine notes what it sees and does not guess the rest.
-- **A log it did not start.** A log ending in a clean result summary counts as Passed; a quiet one ends as "Ended", never "Passed".
+- **A log it did not start.** A log ending in a clean result summary counts as Passed; a quiet one ends as "Ended", never "Passed". Spine only judges such a log once no other build is running on the PC (any pytest, cargo or npm, yours or not), so while something else builds, a finished log can keep saying "Running" for up to half an hour. It never turns into a false "Passed" in the meantime.
 - **Look-alike lines.** `fatal:` lines (for example from git) count as warnings, and a step named `make (ignored)` is skipped on purpose.
 
 ## More
