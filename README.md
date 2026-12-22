@@ -21,7 +21,7 @@ Spine 0.8.1 with demo data.
 
 1. [Download `Spine-Setup.exe`](https://github.com/na7mur/spine/releases/latest) and run it. It installs for your user only, with no administrator rights. It is not code-signed, so Windows SmartScreen may ask you to confirm.
 2. Press **Install**. Spine opens, starts with Windows, and connects itself to Claude if Claude is on this PC (restart the Claude desktop app once so it notices).
-3. Watch a build. `check.py` needs Python 3.10+:
+3. Watch a build. `check.py` needs Python 3.10+ (on a fresh Windows PC `python` may only open the Microsoft Store: install Python from python.org, or type `py -3` instead). The window and the Claude connector work without Python:
 
 ```powershell
 python "$env:LOCALAPPDATA\Programs\Spine\check.py" run --in C:\code\my-project --name tests -- npm test
