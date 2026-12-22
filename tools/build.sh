@@ -30,6 +30,8 @@ python tools/update_script_test.py
 step "update script"
 python tools/headers_test.py target/release/spine.exe
 step "page headers"
+python tools/theme_test.py target/release/spine.exe
+step "light and dark choice"
 mkdir -p out
 "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" //Q installer/spine.iss
 step "installer files"

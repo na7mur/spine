@@ -197,6 +197,10 @@ fn poll(data: PathBuf, task: Option<(String, i32)>) {
                     None => s.over = None,
                 }
             }
+            // The look chosen in any window or the web page.
+            if let Some(mode) = view.as_ref().and_then(|v| v["theme"].as_str()) {
+                gdi::set_theme(mode);
+            }
             // The user may have moved on while this was being fetched.
             if let Some(v) = view.filter(|_| s.chosen == chosen) {
                 s.view = v;
@@ -403,6 +407,9 @@ type Rect = (f32, f32, f32, f32);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Control {
     OpenPage,
+    /// Light or dark, whichever is not showing; and back to following Windows.
+    Theme,
+    ThemeAuto,
     Older,
     Newer,
     Tab(usize),
@@ -415,6 +422,8 @@ enum Control {
 }
 
 const OPEN_PAGE: Rect = (266.0, 24.0, 76.0, 22.0);
+const THEME: Rect = (156.0, 24.0, 72.0, 22.0);
+const THEME_AUTO: Rect = (232.0, 24.0, 34.0, 22.0);
 const OLDER: Rect = (350.0, 24.0, 26.0, 24.0);
 const NEWER: Rect = (390.0, 24.0, 26.0, 24.0);
 
@@ -438,6 +447,13 @@ fn controls(s: &State) -> Vec<(Control, Rect)> {
         (Control::Older, OLDER),
         (Control::Newer, NEWER),
     ];
+    // With Windows' high contrast on, Windows decides the colours: there is nothing to switch.
+    if !gdi::high_contrast() {
+        all.push((Control::Theme, THEME));
+        if gdi::theme_choice() != "auto" {
+            all.push((Control::ThemeAuto, THEME_AUTO));
+        }
+    }
     all.extend((0..TABS.len()).map(|i| (Control::Tab(i), tab_rect(i))));
     if s.task.is_none() {
         all.push((Control::Picker, PICKER));
@@ -690,6 +706,25 @@ fn frame(c: &Canvas, s: &State) {
         over(Control::OpenPage),
         true,
     );
+    if !gdi::high_contrast() {
+        // The word is the look it switches to; "Auto" appears once a choice is made, to go back to following Windows.
+        let to = if gdi::light_now() {
+            "Dark mode"
+        } else {
+            "Light mode"
+        };
+        link(c, THEME.0 + 2.0, 35.0, to, over(Control::Theme), false);
+        if gdi::theme_choice() != "auto" {
+            link(
+                c,
+                THEME_AUTO.0 + 2.0,
+                35.0,
+                "Auto",
+                over(Control::ThemeAuto),
+                false,
+            );
+        }
+    }
     // History arrows: square boxes with the arrow drawn in the exact middle.
     let newer = !s.chosen.is_empty();
     for i in 0..2 {
@@ -1745,6 +1780,8 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
                 }
             }
             Control::Tab(tab) => pick_tab(s, tab),
+            Control::Theme => switch_theme(s, if gdi::light_now() { "dark" } else { "light" }),
+            Control::ThemeAuto => switch_theme(s, "auto"),
             Control::Row(row) => {
                 // A task whose window was closed comes back: the same request Claude's window tool makes.
                 let key = s.view["tasks"][row]["key"]
@@ -1816,6 +1853,12 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             },
         }
     }
+}
+
+/// Light, dark or follow Windows: saved by the monitor (so every window and the web page change), shown at once here.
+fn switch_theme(s: &mut State, mode: &str) {
+    gdi::set_theme(mode);
+    let _ = ask(port(&s.data), "POST", &format!("/theme?mode={mode}"));
 }
 
 /// Shows another tab; the underline slides there from where it is.
@@ -2028,6 +2071,10 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
                     0x31..=0x34 => Some(wp - 0x31),
                     _ => None,
                 };
+                // T switches between light and dark, like the link beside the title.
+                if wp == 0x54 && !gdi::high_contrast() {
+                    switch_theme(s, if gdi::light_now() { "dark" } else { "light" });
+                }
                 if let Some(tab) = tab {
                     pick_tab(s, tab);
                 }
@@ -2383,6 +2430,8 @@ mod tests {
     #[test]
     fn every_control_answers_where_it_is_drawn() {
         let _ = gdi::start();
+        // A choice has been made, so the "Auto" link is there too.
+        gdi::set_theme("dark");
         let tasks: Vec<Value> = (0..3)
             .map(|i| json!({"key": format!("k{i}"), "title": long_name(), "state": "active", "colour": 255}))
             .collect();
@@ -2433,6 +2482,8 @@ mod tests {
                     }
                     let words: Option<Vec<String>> = match control {
                         Control::OpenPage => Some(vec!["Open page".into()]),
+                        Control::Theme => Some(vec!["Dark mode".into(), "Light mode".into()]),
+                        Control::ThemeAuto => Some(vec!["Auto".into()]),
                         Control::Tab(i) => Some(vec![TABS[i].to_lowercase()]),
                         Control::Pin => Some(vec!["Pin".into(), "Pinned".into()]),
                         Control::PopOut => Some(vec!["Pop out".into()]),
