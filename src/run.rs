@@ -549,6 +549,36 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_file_written_over_is_a_new_run_and_keeps_its_identity() {
+        let mut s = Scratch::new("longer");
+        s.out("run A\n1 passed in 0.10s\n");
+        s.read();
+        s.run.state = s.run.verdict_from_log();
+        let created = s.run.created;
+        s.put(
+            "build.log",
+            "error[E0308]: mismatched types\nrun B has more text than run A had\n2 passed in 0.10s\n",
+            false,
+        );
+        s.read();
+        assert_eq!(s.run.created, created);
+        assert!(s.run.reports_failure());
+        assert_eq!(s.run.verdict_from_log(), State::Stopped);
+    }
+
+    #[test]
+    fn a_banner_log_with_another_tools_failure_is_never_a_pass() {
+        let run = fed(&["=== Tests ===", "error TS2322: bad", "5 passed in 1.00s"]);
+        assert_ne!(run.verdict_from_log(), State::Passed);
+        let run = fed(&[
+            "=== Build ===",
+            "npm ERR! code ELIFECYCLE",
+            "5 passed in 1.00s",
+        ]);
+        assert_ne!(run.verdict_from_log(), State::Passed);
+    }
+
+    #[test]
     fn a_receipt_that_is_cut_is_not_ready() {
         let s = Scratch::new("receipt");
         s.put("build.done", "{}", false);
@@ -742,7 +772,7 @@ impl Tail {
     }
 
     /// The last few bytes before the read position, as one number.
-    fn fingerprint(&self) -> u64 {
+    fn fingerprint(&self) -> Option<u64> {
         let want = self.offset.min(256);
         let mut bytes = vec![0u8; want as usize];
         let read = std::fs::File::open(&self.path).and_then(|mut f| {
@@ -750,11 +780,11 @@ impl Tail {
             f.read_exact(&mut bytes)
         });
         if read.is_err() {
-            return 0;
+            return None;
         }
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        Some(bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        })
+        }))
     }
 
     /// Bytes that are in the file and not read yet.
@@ -765,16 +795,17 @@ impl Tail {
     /// What is in the file now belongs to someone else: only what is written from here on counts.
     fn skip_to_end(&mut self) {
         self.offset = std::fs::metadata(&self.path).map_or(0, |m| m.len());
-        self.mark = self.fingerprint();
+        self.mark = self.fingerprint().unwrap_or(0);
     }
 
     fn read(&mut self) -> Vec<String> {
         let Ok(size) = std::fs::metadata(&self.path).map(|m| m.len()) else {
             return vec![];
         };
-        // Shorter, or the same length with other bytes: the file was written over, and this is a new run.
+        // Shorter, or the bytes already read changed (even if it is now longer): written over, a new run.
+        // A fingerprint that cannot be read this time (a sharing violation) is no evidence of anything.
         if size < self.offset
-            || (size == self.offset && self.offset > 0 && self.fingerprint() != self.mark)
+            || (self.offset > 0 && self.fingerprint().is_some_and(|f| f != self.mark))
         {
             self.offset = 0;
             self.partial.clear();
@@ -792,7 +823,9 @@ impl Tail {
             f.take(4_000_000).read_to_end(&mut data)
         });
         self.offset += got.unwrap_or(0) as u64;
-        self.mark = self.fingerprint();
+        if let Some(f) = self.fingerprint() {
+            self.mark = f;
+        }
         if self.offset == data.len() as u64 && data.len() >= 2 {
             self.wide = match data[..2] {
                 [0xFF, 0xFE] => Some(false),
@@ -1076,7 +1109,8 @@ impl Run {
 
     /// The file was replaced by a shorter one: this is a new run, with the same settings.
     fn start_over(&mut self, now: f64) {
-        let mut fresh = Run::new(&self.path, Some(now));
+        // The file keeps its creation time when it is written over, so the run keeps its identity.
+        let mut fresh = Run::new(&self.path, Some(self.created));
         fresh.out = std::mem::replace(&mut self.out, Tail::new(PathBuf::new()));
         fresh.err = std::mem::replace(&mut self.err, Tail::new(PathBuf::new()));
         fresh.extra = std::mem::take(&mut self.extra);
@@ -1710,6 +1744,7 @@ impl Run {
             && !self.out.lost
             && !self.err.lost
             && self.sessions_open == 0
+            && !self.possible_open
             && self.last_summary
             && self.summary.last().is_some_and(|s| {
                 re!(r"\b[1-9]\d* passed\b").is_match(s) && self.accounted(s) >= self.expected

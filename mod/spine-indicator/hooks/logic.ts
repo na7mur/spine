@@ -18,8 +18,12 @@ export const fitJob = (session: string, title: string, steps: [string, string][]
   return build(0)
 }
 
+/** The commands the indicator treats as a build or test. */
+export const BUILD_COMMAND =
+  /\b(cargo (build|test|clippy)|(npm|pnpm|yarn) (test|run)|pytest|dotnet (build|test)|go (build|test)|gradle|msbuild|cmake --build|make\b|build\w*\.(ps1|sh|bat|cmd))/i
+
 /** A command that was asked for counts as watched only once the host let it run. */
 export const watchedAfter = (command: string, denied: boolean, before: boolean | null): boolean | null => {
-  if (denied || !/\b(cargo (build|test|clippy)|pytest|build\w*\.(ps1|sh|bat|cmd))/i.test(command)) return before
+  if (denied || !BUILD_COMMAND.test(command)) return before
   return /check\.py["']?\s+(run|affected)\b/.test(command)
 }

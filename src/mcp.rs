@@ -279,7 +279,8 @@ impl Mcp {
     fn port(&self) -> u16 {
         std::env::var("SPINE_PORT")
             .ok()
-            .and_then(|p| p.parse().ok())
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|p| *p > 0)
             .or_else(|| {
                 std::fs::read_to_string(self.data.join("port"))
                     .ok()

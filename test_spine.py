@@ -202,6 +202,13 @@ class Doubt(unittest.TestCase):
         self.assertEqual(self.verdict(listed, "pytest --collect-only"), "")
 
 
+    def test_python_options_and_apostrophes_do_not_hide_a_runner(self):          # review of 0.8.1
+        for command in ("python -X utf8 -m pytest tests", "python -W error -m pytest tests",
+                        r"C:\Users\O'Brien\py\python.exe -m pytest tests"):
+            self.assertIn("without its result line", self.verdict("", command), command)
+        self.assertEqual(check.words_of("a 'b c' d")[0][0], ["a", "b c", "d"])
+        self.assertEqual(self.verdict("No test is available in x.dll. Make sure that test discoverers are registered.\n", "dotnet test"), "No tests ran.")
+
 HEAD = "==== test session starts ====\n"
 # Output of real tools that passed.  None of it may ever be called doubtful, whatever else changes.
 GOOD_LOGS = [

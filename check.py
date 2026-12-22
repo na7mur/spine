@@ -39,7 +39,8 @@ DATA = Path(os.environ.get("SPINE_DATA") or Path(os.environ.get("LOCALAPPDATA", 
 def port() -> int:
     """Where the running monitor is: it writes this when the usual port was taken."""
     try:
-        return int(os.environ.get("SPINE_PORT") or (DATA / "port").read_text().strip())
+        chosen = int(os.environ.get("SPINE_PORT") or 0)
+        return chosen if chosen > 0 else int((DATA / "port").read_text().strip())
     except (OSError, ValueError):
         return 8765
 
@@ -485,7 +486,7 @@ FAILURE = re.compile(r"^error\[E\d+\]:|^error: (?:could not compile|test failed|
 # A PowerShell error record.  The same words in documentation, or in the NativeCommandError wrapper, are not one.
 POWERSHELL_ERROR = re.compile(r"^\s*\+?\s*FullyQualifiedErrorId\s*:\s*\S")
 # A runner's own way of saying it found nothing to run (often with a flag that makes that exit 0).
-NOTHING = re.compile(r"^No tests found\b|^No test files found\b|^0 passing\b|^No tests were found|^No test matches the given|\b0 tests run:")
+NOTHING = re.compile(r"^No tests found\b|^No test files found\b|^0 passing\b|^No tests were found|^No test matches the given|^No test is available|\b0 tests run:")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 EXECUTED = ("passed", "failed", "error", "errors", "xfailed", "xpassed")
 LISTING_FLAGS = {"--collect-only", "--co", "--no-run", "--list", "--help", "--version", "-h"}
@@ -515,8 +516,8 @@ def words_of(command: str) -> list[list[list[str]]]:
                 quote = ""
             else:
                 word += c
-        elif c in "\"'":
-            quote, started = c, True
+        elif c in "\"'" and not (c == "'" and word and "'" not in command[i + 1:]):
+            quote, started = c, True                # an apostrophe inside a name (O'Brien) is not a quote
         elif two in ("&&", "||") or c in ";\n|" or (c == "&" and command[i - 1:i] not in ("<", ">")):
             end_word()
             if two == "&&" or c in ";\n":
@@ -552,7 +553,11 @@ def tools_of(words: list[str], depth: int = 0) -> tuple[list[str], bool, list[st
     if name in ("pytest", "py.test"):
         return ["pytest"], listing, []
     if re.fullmatch(r"pythonw?[\d.]*|py", name):
+        skip = False
         for j, w in enumerate(rest):
+            if skip:
+                skip = False                        # the value of -X or -W is not a script
+                continue
             if w == "-m":
                 module = rest[j + 1] if j + 1 < len(rest) else ""
                 return ([module] if module in ("pytest", "unittest") else []), listing, []
@@ -560,6 +565,7 @@ def tools_of(words: list[str], depth: int = 0) -> tuple[list[str], bool, list[st
                 break                               # a script: its arguments are its own business
             if w == "-c":
                 break
+            skip = w in ("-X", "-W")
         return [], False, []
     if name == "cargo":
         skip = False
@@ -856,7 +862,9 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         session = re.sub(r"[^\w-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID", ""))[:80]
         mine = f"[check] session {session}\n" if session else ""
         shown = f"[check] title {title or plain_title(here, command, explicit_name)}\n"
-        out.write(f"[check] run: {name[:60]}\n[check] pid {os.getpid()}\n{mine}{shown}[check] receipt\n".encode())
+        one_line = " ".join(f"[check] run: {name[:60]}".split())
+        shown = " ".join(shown.split()) + "\n"
+        out.write(f"{one_line}\n[check] pid {os.getpid()}\n{mine}{shown}[check] receipt\n".encode())
         out.flush()
         started = time.monotonic()
         # shutil.which finds npm.cmd and friends, which Windows will not start by their bare name.

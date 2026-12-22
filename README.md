@@ -140,14 +140,14 @@ beyond your user name, and only your own PC can reach them.
 Spine reads what a command printed and how it ended. It can say "Not proven" when the output does not back an exit 0,
 but it cannot see inside every program. Plainly:
 
-- **Test runners it does not know.** It knows pytest, unittest, cargo test, jest, vitest, mocha, Playwright, dotnet,
-  ctest and nextest. For any other runner it trusts the exit code and says so; it cannot tell whether such a runner
-  ran zero tests.
+- **Test runners it does not know.** It counts results for pytest, unittest, cargo test and Playwright, and it
+  catches the "found no tests" message of jest, vitest, mocha, dotnet, ctest and nextest. For any other runner it
+  trusts the exit code; it cannot tell whether such a runner ran zero tests.
 - **Pipelines and background workers.** If a command ends in `| tail`, `|| true` or starts a detached worker, the exit
   code belongs to the last piece, and the real test run may never reach the log. Spine notes what it can see and does not
   guess the rest.
-- **A log it did not start.** For a plain log file, Spine cannot tell which program is writing it, so a quiet log ends
-  as "Ended", never as "Passed".
+- **A log it did not start.** For a plain log file, Spine cannot tell which program is writing it. A log whose end
+  is a clean result summary counts as Passed; a quiet log without one ends as "Ended", never as "Passed".
 - **Lines that look like errors.** `fatal:` lines (for example from git) count as warnings. A lone `.` in a pytest line
   stays suspicious. A step named `make (ignored)` is skipped on purpose; cleanup steps are expected to end with `-`.
 - **A changed per-folder profile** applies from the next line a run prints.

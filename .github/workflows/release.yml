@@ -26,10 +26,20 @@ jobs:
             $found = [regex]::Match((Get-Content -Raw $pair[0]), $pair[1]).Groups[1].Value
             if ($env:TAG -cne "v$found") { Write-Error "Tag $env:TAG does not match version '$found' in $($pair[0])"; exit 1 }
           }
-      - name: Test and build
+      - name: Fetch the last published release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only this step sees the token; the build and test code below does not.
+          New-Item -ItemType Directory target\old | Out-Null
+          $last = gh release view --repo na7mur/spine --json tagName --jq .tagName
+          if ($LASTEXITCODE -or -not $last) { Write-Error "No published release to test the update from"; exit 1 }
+          gh release download $last --repo na7mur/spine --pattern spine-windows.zip --dir target\old
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive target\old\spine-windows.zip target\old\unpacked
+      - name: Test and build
+        shell: pwsh
         run: |
           $env:RUSTFLAGS = "--remap-path-prefix=$PWD=. --remap-path-prefix=$env:USERPROFILE=~ -C link-arg=/PDBALTPATH:%_PDB% -C target-feature=+crt-static"
           cargo test --locked
@@ -45,10 +55,6 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           # Nothing is released that would break an attached Claude connector on update.
           # The connector attached through the update is the one of the last release, as users have it.
-          New-Item -ItemType Directory target\old | Out-Null
-          gh release download v0.7.1 --repo na7mur/spine --pattern spine-windows.zip --dir target\old
-          if ($LASTEXITCODE) { exit 1 }
-          Expand-Archive target\old\spine-windows.zip target\old\unpacked
           python tools\update_keeps_connector.py target\release\spine.exe target\old\unpacked\spine\spine.exe
           if ($LASTEXITCODE) { exit 1 }
       - name: Make the installer and the zip
