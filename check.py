@@ -270,11 +270,16 @@ def digest_of(data: "bytes | None") -> str:
     return "" if data is None else hashlib.sha256(data).hexdigest()
 
 
+def lf_digest_of(data: "bytes | None") -> str:
+    """The digest with line ends made alike: git on Windows may give a worktree the same file with CRLF."""
+    return "" if data is None else hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
 def rules_digest(folder: str) -> str:
     return digest_of(read_rules(folder))
 
 
-def trusted(folder: str, digest: "str | None" = None, project: str = "") -> bool:
+def trusted(folder: str, digest: "str | None" = None, project: str = "", lf_digest: str = "") -> bool:
     """A project's .spine.json holds shell commands: they run only after someone here has said yes to this version.
     `digest`: that of bytes the caller has already read (left out, the file is read now).  `project`: the project this
     folder was approved as a work folder of; its rules count when they are byte for byte the ones trusted there."""
@@ -284,12 +289,18 @@ def trusted(folder: str, digest: "str | None" = None, project: str = "") -> bool
     saved = slowness.load(DATA / "trusted.json", {})
     if saved.get(str(Path(folder).resolve())) == digest_now:
         return True
-    return bool(project) and saved.get(str(Path(project).resolve())) == digest_now
+    if not project:
+        return False
+    there = str(Path(project).resolve())
+    return saved.get(there) == digest_now or bool(lf_digest) and saved.get(there + "|lf") == lf_digest
 
 
 def trust(folder: str) -> int:
     saved = slowness.load(DATA / "trusted.json", {})
-    saved[str(Path(folder).resolve())] = rules_digest(folder)
+    data = read_rules(folder)                       # once: what is shown to be trusted is what these bytes are
+    key = str(Path(folder).resolve())
+    saved[key] = digest_of(data)
+    saved[key + "|lf"] = lf_digest_of(data)
     slowness.save(DATA / "trusted.json", saved)
     print("Trusted this .spine.json. A change to it needs trusting again.")
     return 0
@@ -1138,7 +1149,7 @@ def profile_checked(folder: str, name: str, expect: str = "", project: str = "")
     command = rules.get("full") if name == "full" else (rules.get("commands") or {}).get(name)
     if not isinstance(command, str) or not command.strip():
         return "", "no_such_profile", ""
-    if not trusted(folder, digest, project) or (expect and digest != expect):
+    if not trusted(folder, digest, project, lf_digest_of(data)) or (expect and digest != expect):
         return "", "untrusted_profile", ""
     return command, "", digest
 
