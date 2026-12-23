@@ -723,7 +723,7 @@ fn dotted(c: &Canvas, x: f32, y: f32, width: f32, thick: f32, colour: u32) {
     for row in 0..rows {
         for col in 0..cols {
             if BAYER[row % 4][col % 4] < 6 {
-                c.block(x + col as f32 * 2.0, y + row as f32 * 2.0, 2.0, 2.0, colour);
+                c.crisp(x + col as f32 * 2.0, y + row as f32 * 2.0, 2.0, 2.0, colour);
             }
         }
     }
