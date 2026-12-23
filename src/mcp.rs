@@ -561,6 +561,10 @@ impl Mcp {
     }
 
     fn call(&self, name: &str, args: &Value) -> Option<Value> {
+        // Calls run side by side now: the two that read a file, change it and write it back take turns.
+        static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = matches!(name, "remember_fix" | "watch_log")
+            .then(|| WRITES.lock().unwrap_or_else(|e| e.into_inner()));
         let text = |key: &str| args[key].as_str().unwrap_or("");
         Some(match name {
             "build_status" => self.build_status(),
@@ -922,10 +926,28 @@ fn tools() -> Vec<Value> {
     list
 }
 
-/// Reads one JSON message per line until the client goes away.
+/// Tool calls answered at the same time.  A call that waits (run_wait) must never hold up a stop or a status question,
+/// and more than this at once is far more than any client sends.
+const MOST_CALLS: usize = 16;
+
+/// Reads one JSON message per line until the client goes away.  A tool call runs on a thread of its own and its answer
+/// is written whole when it is ready, in whatever order they finish (JSON-RPC matches them by id).
 pub fn serve(data: PathBuf) {
-    let mcp = Mcp { data };
-    let mut out = std::io::stdout();
+    let mcp = std::sync::Arc::new(Mcp { data });
+    let out = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let busy = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let answer = {
+        let out = out.clone();
+        move |id: Value, result: Option<Value>| {
+            let mut reply = json!({"jsonrpc": "2.0", "id": id});
+            match result {
+                Some(result) => reply["result"] = result,
+                None => reply["error"] = json!({"code": -32601, "message": "not supported"}),
+            }
+            let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+            writeln!(out, "{reply}").and_then(|()| out.flush()).is_ok()
+        }
+    };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -934,14 +956,28 @@ pub fn serve(data: PathBuf) {
         if message.get("id").is_none() {
             continue;
         }
-        let mut reply = json!({"jsonrpc": "2.0", "id": message["id"]});
-        match mcp.handle(&message) {
-            Some(result) => reply["result"] = result,
-            None => reply["error"] = json!({"code": -32601, "message": "not supported"}),
+        if message["method"] != "tools/call" {
+            if !answer(message["id"].clone(), mcp.handle(&message)) {
+                break;
+            }
+            continue;
         }
-        if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
-            break;
+        if busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MOST_CALLS {
+            busy.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            let said = json!({"ok": false, "error": "busy", "hint": "Too many tool calls at once. Wait for one to finish."});
+            let told =
+                json!({"content": [{"type": "text", "text": said.to_string()}], "isError": true});
+            if !answer(message["id"].clone(), Some(told)) {
+                break;
+            }
+            continue;
         }
+        let (mcp, answer, busy) = (mcp.clone(), answer.clone(), busy.clone());
+        std::thread::spawn(move || {
+            let result = mcp.handle(&message);
+            busy.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            answer(message["id"].clone(), result);
+        });
     }
 }
 

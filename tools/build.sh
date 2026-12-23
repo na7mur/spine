@@ -28,6 +28,8 @@ python tools/secrets_http_test.py target/release/spine.exe
 step "secrets hidden"
 python tools/update_script_test.py
 step "update script"
+python tools/harness_test.py target/release/spine.exe
+step "harness fixes"
 python tools/headers_test.py target/release/spine.exe
 step "page headers"
 python tools/theme_test.py target/release/spine.exe
