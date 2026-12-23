@@ -2,6 +2,19 @@
 
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
+## 0.9.3
+**In short:** the "Running" bar says plainly that it is working when Windows is set to cut animation down, the arrow beside the big word and the Pin and Pop out links line up, a failed test is named as a failed test, a crashed script shows its own error, and the final test counts and the one-time approval command are given.
+
+What changed:
+- **The Running bar.** With Windows' "Animation effects" off (Settings, Accessibility, Visual effects) nothing in Spine moves, and the block in the bar for a run with no usual time used to stop at one spot, which read as "30% done" and as stuck. It is now a dotted track with no position, which claims no figure; the block still travels along the bar when animation is on. The elapsed time beside it keeps counting either way.
+- **The arrow beside the state word** (and the check, cross, question mark and square for the other states) is centred on the capital letters of the word. It sat 3 pixels low. A test measures the drawn pixels in every state, light and dark.
+- **Pin and Pop out** sit 12 pixels apart, the same as the links at the top, and Pop out follows "Pinned" when Pin changes to it. They cannot overlap.
+- **"Rust did not compile" is for compile errors only.** When the code compiled and tests failed, the run says how many tests failed and names the first.
+- **A crashed script shows its own error.** A Python traceback (the exception, with the file and line it came from), a Node error with its file and line, or a shell script's line, instead of "A step stopped with an error".
+- **Final test counts.** The window shows how many tests passed and failed when a run is over, and `build_status`, `run_wait` and `wait_for_first_error` answer with `tests: {passed, failed, ran}`.
+- **A refused folder gives the exact command.** When a run is refused because its folder or git worktree is not allowed yet, the answer holds the command the user runs once, in PowerShell, with the project and the worktree folder filled in (`command_for_the_user`). Claude is told not to run it.
+- For testing: `SPINE_MOTION=on|off` stands in for the Windows animation setting, and `SPINE_UITEST=1` makes a window write its controls to its data folder.
+
 ## 0.9.2
 **In short:** Claude can no longer start a command twice by retrying after a lost answer, a run's helpers cannot escape it, a stop is answered while Claude is waiting, git worktrees need one approval per project instead of one each, and Spine comes back by itself after a crash. It also holds the fixes for a connector and a Spine of different versions.
 

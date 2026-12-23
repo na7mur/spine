@@ -63,6 +63,10 @@ kept in your Spine data folder, so only programs on this PC that can read it can
 ends, anything the command left running ends with it (a compiler server or other helper a build leaves behind goes
 too). After you press Stop, Spine stays stopped until Claude calls the service tool's `start`.
 
+**A refusal gives you the command (0.9.3).** When a run is refused because its folder or worktree is not allowed yet, the answer holds `command_for_the_user`: the exact `spine --allow ...` line, with the project and the worktree folder filled in, to paste into PowerShell once. Claude is told not to run it.
+
+**Test counts (0.9.3).** `build_status`, `run_wait` and `wait_for_first_error` answer with `tests: {passed, failed, ran}` when the run counted tests.
+
 **Git worktrees, approved once per project (0.9.2).** If you keep a project's worktrees in one folder, approve that folder
 once, instead of every new worktree:
 

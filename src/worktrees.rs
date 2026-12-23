@@ -174,6 +174,58 @@ pub fn belongs_to(project: &Path, folder: &Path) -> bool {
     }
 }
 
+/// For a folder inside a git worktree: the worktree's own folder and the project it belongs to (only files are read).
+pub fn worktree_of(folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut here = folder.to_path_buf();
+    loop {
+        let dot_git = here.join(".git");
+        if plain(&dot_git).is_some_and(|m| m.is_file()) {
+            let line = first_line(&dot_git)?.strip_prefix("gitdir:")?.trim().to_string();
+            let named = if Path::new(&line).is_absolute() {
+                PathBuf::from(line)
+            } else {
+                here.join(line)
+            };
+            // <project>\.git\worktrees\<name>
+            let common = real(&named)?.parent()?.parent()?.to_path_buf();
+            let project = (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))??;
+            return Some((here, project));
+        }
+        match here.parent() {
+            Some(up) if up != here => here = up.to_path_buf(),
+            _ => return None,
+        }
+    }
+}
+
+/// The exact command the person types once (in PowerShell) so a run may start in `folder`, or None when none would do:
+/// a worktree of a project gets `--allow` for the project and `--worktrees` for the folder it sits in; any other folder
+/// is allowed as it is.  A path under the user's profile is written with `$env:USERPROFILE`, so the user's name is not in
+/// the text and the command still works.
+pub fn allow_command(folder: &Path, profile: Option<&Path>) -> Option<String> {
+    let quote = |path: &Path| -> Option<String> {
+        let text = path.to_string_lossy().into_owned();
+        if text.chars().any(|c| matches!(c, '$' | '`' | '"' | '\'' | '\n' | '\r')) {
+            return None;
+        }
+        if let Some(rest) = profile.and_then(|p| {
+            let p = p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+            let t = text.to_lowercase();
+            (t.starts_with(&format!("{p}\\"))).then(|| text[p.len()..].to_string())
+        }) {
+            return Some(format!("\"$env:USERPROFILE{rest}\""));
+        }
+        Some(format!("\"{text}\""))
+    };
+    match worktree_of(folder) {
+        Some((tree, project)) => {
+            let parent = parent_for(&project, &tree.parent()?.to_string_lossy()).ok()?;
+            Some(format!("spine --allow {} --worktrees {}", quote(&project)?, quote(&parent)?))
+        }
+        None => Some(format!("spine --allow {}", quote(folder)?)),
+    }
+}
+
 /// The parent folder the person names with `--worktrees`: a real local folder that is not a drive root, not the project
 /// and not a folder that holds the project (a "worktree folder" has to be a place of its own).
 pub fn parent_for(project: &Path, raw: &str) -> Result<PathBuf, String> {
@@ -198,6 +250,39 @@ pub fn parent_for(project: &Path, raw: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_allow_command_names_the_project_and_the_folder_the_worktree_sits_in() {
+        // A worktree of a project: --allow for the project, --worktrees for the folder the worktree is in.
+        let base = std::env::temp_dir().join(format!("spine-allow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("proj");
+        let trees = base.join("trees");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&trees).unwrap();
+        let ok = |args: &[&str], dir: &Path| {
+            Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args)
+                .creation_flags(NO_WINDOW).output().is_ok_and(|o| o.status.success())
+        };
+        if !(ok(&["init", "-q"], &project) && ok(&["commit", "-q", "--allow-empty", "-m", "x"], &project)
+            && ok(&["worktree", "add", "-q", trees.join("wt").to_str().unwrap()], &project))
+        {
+            return; // no git here: nothing to test
+        }
+        let wt = real(&trees.join("wt")).unwrap();
+        let inside = wt.join("src");
+        std::fs::create_dir_all(&inside).unwrap();
+        let said = allow_command(&inside, None).unwrap();
+        let (p, t) = (real(&project).unwrap(), real(&trees).unwrap());
+        assert_eq!(said, format!("spine --allow \"{}\" --worktrees \"{}\"", p.display(), t.display()));
+        // a plain folder is allowed as it is, and a profile path is spelled with the variable
+        let profile = real(&base).unwrap();
+        assert_eq!(
+            allow_command(&p, Some(&profile)).unwrap_or_default(),
+            format!("spine --allow \"{}\"", p.display()).replace(&profile.display().to_string(), "$env:USERPROFILE")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     fn git(dir: &Path, args: &[&str]) -> bool {
         Command::new("git")

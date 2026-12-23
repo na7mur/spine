@@ -23,6 +23,40 @@ const ANSI: &str = r"\x1b\[[0-9;?]*[ -/]*[@-~]";
 const SOFT: &str =
     r"^fatal: |^Traceback |SystemExit|was not found|is missing|^ERROR[: ]|panicked at";
 
+/// The script's own error, when a script step crashed: the last Python traceback (the exception and the file and line
+/// it was raised from), a Node "Error: ... at file:line", or a shell "file: line N: ...".
+fn script_crash(log: &str) -> Option<String> {
+    let name = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or(p).to_string();
+    if let Some(start) = log.rfind("Traceback (most recent call last):") {
+        let lines: Vec<&str> = log[start..].lines().skip(1).collect();
+        let last_frame = lines
+            .iter()
+            .rposition(|l| re!(r#"^\s+File "[^"]+", line \d+"#).is_match(l));
+        let at = last_frame.and_then(|i| {
+            re!(r#"File "([^"]+)", line (\d+)"#)
+                .captures(lines[i])
+                .map(|c| format!("{}:{}", name(&c[1]), &c[2]))
+        });
+        let exception = lines
+            .iter()
+            .skip(last_frame.map_or(0, |i| i + 1))
+            .find(|l| !l.starts_with(' ') && !l.trim().is_empty())
+            .map(|l| cut(l.trim(), 160).to_string());
+        if let Some(exception) = exception {
+            return Some(match at {
+                Some(at) => format!("Python stopped with an error: {exception} ({at})"),
+                None => format!("Python stopped with an error: {exception}"),
+            });
+        }
+    }
+    if let Some(c) = re!(r"(?m)^(?:Uncaught )?((?:\w+)?Error: .+)\r?\n(?:.*\n)*?\s+at (?:.* \()?([^()\n]+?):(\d+):\d+\)?").captures(log) {
+        return Some(format!("Node stopped with an error: {} ({}:{})", cut(c[1].trim(), 160), name(&c[2]), &c[3]));
+    }
+    re!(r"(?m)^(\S+\.(?:sh|bash)): line (\d+): (.+)")
+        .captures(log)
+        .map(|c| format!("A shell script stopped: {} ({}:{})", cut(c[3].trim(), 160), name(&c[1]), &c[2]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +87,74 @@ mod tests {
             let why = fed(&rust).diagnose().0;
             assert!(why.starts_with("Rust did not compile"), "{rust:?}: {why}");
         }
+    }
+
+    #[test]
+    fn a_failed_test_is_named_when_the_code_compiled() {
+        // cargo test: the code compiled, one test failed.  It used to say "Rust did not compile: test failed, ...".
+        let why = fed(&[
+            "   Compiling spine v0.9.2 (C:\\work\\spine)",
+            "    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.20s",
+            "     Running unittests src\\main.rs",
+            "running 2 tests",
+            "test window::tests::fits ... ok",
+            "test window::tests::the_mark_is_centred ... FAILED",
+            "",
+            "failures:",
+            "",
+            "---- window::tests::the_mark_is_centred stdout ----",
+            "thread 'window::tests::the_mark_is_centred' panicked at src/window.rs:2542:9:",
+            "the mark is +3.0px from the middle",
+            "",
+            "failures:",
+            "    window::tests::the_mark_is_centred",
+            "",
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
+            "",
+            "error: test failed, to rerun pass `--bin spine`",
+        ])
+        .diagnose();
+        assert!(!why.0.contains("did not compile"), "{}", why.0);
+        assert!(why.0.contains("window::tests::the_mark_is_centred"), "{}", why.0);
+        assert!(why.0.contains("1 test"), "{}", why.0);
+    }
+
+    #[test]
+    fn a_compile_error_in_a_test_build_is_still_a_compile_error() {
+        let why = fed(&[
+            "   Compiling spine v0.9.2 (C:\\work\\spine)",
+            "error[E0599]: no method named `ink_per_row` found",
+            " --> src\\window.rs:2524:47",
+            "error: could not compile `spine` (bin \"spine\" test) due to 1 previous error",
+        ])
+        .diagnose()
+        .0;
+        assert!(why.starts_with("Rust did not compile: no method named"), "{why}");
+    }
+
+    #[test]
+    fn a_crashed_script_shows_its_own_error_with_file_and_line() {
+        let py = fed(&[
+            "[check] run: python tools\\build.py",
+            "Traceback (most recent call last):",
+            "  File \"C:\\work\\tools\\build.py\", line 40, in <module>",
+            "    main()",
+            "  File \"C:\\work\\tools\\build.py\", line 12, in main",
+            "    return int(\"x\")",
+            "ValueError: invalid literal for int() with base 10: 'x'",
+        ])
+        .diagnose()
+        .0;
+        assert_eq!(py, "Python stopped with an error: ValueError: invalid literal for int() with base 10: 'x' (build.py:12)");
+        let node = fed(&[
+            "node C:\\w\\a.js",
+            "Error: boom",
+            "    at run (C:\\w\\a.js:3:9)",
+            "    at Object.<anonymous> (C:\\w\\a.js:7:1)",
+        ])
+        .diagnose()
+        .0;
+        assert_eq!(node, "Node stopped with an error: Error: boom (a.js:3)");
     }
 
     #[test]
@@ -1589,6 +1691,16 @@ impl Run {
         if line.starts_with("FAILED ") && self.failed_tests.len() < 500 {
             self.failed_tests.push(skip(line, 7).to_string());
         }
+        // cargo test names a failure twice: "test a::b ... FAILED" and, after, "---- a::b stdout ----".
+        let cargo_name = re!(r"^test (\S+) \.\.\. FAILED")
+            .captures(line)
+            .or_else(|| re!(r"^---- (\S+) stdout ----$").captures(line))
+            .map(|c| c[1].to_string());
+        if let Some(name) = cargo_name {
+            if self.failed_tests.len() < 500 && !self.failed_tests.iter().any(|t| t.split(" - ").next() == Some(&name)) {
+                self.failed_tests.push(name);
+            }
+        }
         if line.starts_with("E  ") && self.asserts.len() < 20 {
             self.asserts.push(cut(line, 300).to_string());
         }
@@ -1887,7 +1999,20 @@ impl Run {
                 r"(?m)^error\[E\d+\]|^\s*--> \S+:\d+|^error: (?:could not compile|aborting due to)"
             )
             .is_match(&everything);
-        if let Some(what) = group(re!(r"(?m)^error(\[E\d+\])?: (.+)"), 2).filter(|_| rust) {
+        // The code compiled when there is no compile error of its own: cargo ends a failed test run with
+        // "error: test failed, to rerun pass ..." and a failed test target with "error: 1 target failed", and neither
+        // is a compile error.
+        let compile_error = re!(
+            r"(?m)^error\[E\d+\]|^error: aborting due to|^error: could not compile .* due to \d+ previous errors?|^error: (?:expected|cannot find|mismatched|unresolved)"
+        )
+        .is_match(&everything);
+        let tests_failed_only = !compile_error
+            && (tests_bad || self.summary.iter().any(|s| re!(r"\b[1-9]\d* failed\b").is_match(s)));
+        let what = re!(r"(?m)^error(\[E\d+\])?: (.+)")
+            .captures_iter(&everything)
+            .map(|c| c[2].to_string())
+            .find(|w| !re!(r"^(?:test failed|\d+ targets? failed|process didn't exit)").is_match(w));
+        if let Some(what) = what.filter(|_| rust && !tests_failed_only) {
             let at = group(re!(r"--> (\S+:\d+)"), 1)
                 .map(|w| format!(" ({w})"))
                 .unwrap_or_default();
@@ -1896,7 +2021,7 @@ impl Run {
                 "Fix that file and build again.".into(),
             );
         }
-        if tests_bad {
+        if tests_bad || tests_failed_only {
             let count = self.failed_tests.len().max(self.bad);
             let mut reason = if count > 0 {
                 format!("{count} test(s) failed.")
@@ -1919,6 +2044,11 @@ impl Run {
                 "PyInstaller could not package the app.",
                 "Close the app if it is open, then rebuild.",
             );
+        }
+        // A script's crash is often the last thing it printed, with no error word before it: look there too.
+        let tail = self.recent_lines().join("\n");
+        if let Some(found) = script_crash(&everything).or_else(|| script_crash(&tail)) {
+            return (found, "Fix the line named and run it again.".into());
         }
         if let Some(first) = self.errors.iter().find(|e| {
             re!(GENERIC).is_match(e) || re!(r"^error: ").is_match(e) || self.own_pattern(e)

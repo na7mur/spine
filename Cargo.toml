@@ -2,7 +2,7 @@
 # Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 [package]
 name = "spine"
-version = "0.9.2"
+version = "0.9.3"
 edition = "2021"
 description = "Live view of builds and tests, local only"
 license-file = "LICENSE"

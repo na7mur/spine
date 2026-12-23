@@ -242,7 +242,24 @@ impl Mcp {
                         out["retry_safe"] = json!(speaks >= 2 && !id.is_empty() && clean == id);
                         out
                     }
-                    Ok(said) => failed(said["error"].as_str().unwrap_or("start_failed")),
+                    Ok(said) => {
+                        let code = said["error"].as_str().unwrap_or("start_failed");
+                        let mut out = failed(code);
+                        // The one thing only the user can do, written out so it can be pasted: never run by Claude.
+                        if matches!(code, "folder_not_allowed" | "worktree_not_approved") {
+                            let profile = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+                            let command = crate::control::canonical_folder(&text("folder"))
+                                .ok()
+                                .and_then(|f| crate::worktrees::allow_command(&f, profile.as_deref()));
+                            if let Some(command) = command {
+                                out["hint"] = json!(format!(
+                                    "Only the user can allow this, once. Give them this exact command to run in PowerShell, and do not run it yourself: {command}"
+                                ));
+                                out["command_for_the_user"] = json!(command);
+                            }
+                        }
+                        out
+                    }
                     Err(why) => self.down_or(why),
                 }
             }
@@ -345,7 +362,10 @@ impl Mcp {
                 out[key] = said[key].clone();
             }
         }
-        if !said["tests"].is_null() {
+        // Passed and failed, as the run's last count has them (the same words as build_status).
+        if let Some(counts) = crate::mcp::test_counts(said) {
+            out["tests"] = counts;
+        } else if !said["tests"].is_null() {
             out["tests"] = said["tests"].clone();
         }
         if !said["first_error"].is_null() {
