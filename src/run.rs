@@ -163,7 +163,7 @@ mod tests {
             "{py}"
         );
         let fmt = fed(&[
-            "Diff in \\\\?\\C:\\kit\\mediadock\\realm4-app\\src-tauri\\src\\lib.rs:186:",
+            "Diff in \\\\?\\C:\\kit\\app\\tools\\src\\lib.rs:186:",
             " #[tauri::command]",
             "[check] exit 1",
         ])
