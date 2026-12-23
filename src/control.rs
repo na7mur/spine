@@ -1371,7 +1371,7 @@ mod tests {
 
     #[test]
     fn a_worktree_kept_inside_its_project_still_runs_the_projects_trusted_rules() {
-        // Realm keeps its worktrees in `.claude\worktrees` inside the project, so the project's folder covers them too.
+        // Some projects keep their worktrees in `.claude\worktrees` inside the project, so the project's folder covers them too.
         // They must still count as worktrees, or the project's trust never reaches them.
         let base = temp("nested-worktrees");
         let (project, parent) = (base.join("proj"), base.join("proj").join("trees"));
