@@ -209,6 +209,7 @@ extern "system" {
     fn GdipCreateFromHDC(dc: HANDLE, g: *mut HANDLE) -> i32;
     fn GdipDeleteGraphics(g: HANDLE) -> i32;
     fn GdipSetSmoothingMode(g: HANDLE, mode: i32) -> i32;
+    fn GdipSetPixelOffsetMode(g: HANDLE, mode: i32) -> i32;
     fn GdipCreateSolidFill(argb: u32, brush: *mut HANDLE) -> i32;
     fn GdipDeleteBrush(brush: HANDLE) -> i32;
     fn GdipCreatePath(mode: i32, path: *mut HANDLE) -> i32;
@@ -552,6 +553,19 @@ impl Canvas {
                 (y1 - y0).max(1.0),
             );
             GdipDeleteBrush(brush);
+        }
+    }
+
+    /// Like `block`, with the edges on whole pixels (no half-pixel softening): for a pattern of small dots.
+    pub fn crisp(&self, x: f32, y: f32, w: f32, h: f32, colour: u32) {
+        // SAFETY: live graphics; the mode is put back.
+        unsafe {
+            GdipSetPixelOffsetMode(self.g, 4);
+        }
+        self.block(x, y, w, h, colour);
+        // SAFETY: as above.
+        unsafe {
+            GdipSetPixelOffsetMode(self.g, 0);
         }
     }
 

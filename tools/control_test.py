@@ -175,7 +175,7 @@ def main():
     said, _ = c.call("service", action="start")
     check(said["ok"] and said["already"], "start twice is fine")
     said, _ = c.call("service", action="status")
-    check(said["up"] and said["control"] == 1 and said["version"], "status says up, version and control level")
+    check(said["up"] and said["control"] >= 2 and said["version"], "status says up, version and control level")
     check(c.took < 1.0, f"status in {c.took * 1000:.0f} ms")
     said, _ = c.call("tasks")
     check(said["ok"] and said["tasks"] == [] and c.took < 1.0, f"tasks, empty, in {c.took * 1000:.0f} ms")
