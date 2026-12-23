@@ -697,11 +697,15 @@ impl Monitor {
             }
             // Over: nothing is running, or the log has been quiet for half an hour.
             // A run that has spoken again after being given up on gets the half hour.
-            // Only a build tool that was already running when the log was made can still be writing to it: one that
-            // started later (another build, opened after this one) is no reason to go on calling it running.
+            // A build tool can be writing to this log if it was already running when the log was made, or began while the
+            // log was still being written (the next step of a chained build).  One that began long after the log went quiet
+            // (another build, opened later) is no reason to go on calling it running.
             let writers = tree
                 .iter()
-                .filter(|p| could_have_written(at - p.age as f64, run.created))
+                .filter(|p| {
+                    let began = at - p.age as f64;
+                    could_have_written(began, run.created) || began <= run.last_output + 120.0
+                })
                 .count();
             let over = (writers == 0 && silent > 120.0 && !run.woke) || silent > 1800.0;
             // A wrapped run ends with its receipt; without one only the death of the wrapper ends it.
@@ -1876,11 +1880,18 @@ mod other_builds_tests {
             m.check(tool(tool_age));
             m.runs.get(&key).map(|r| r.state)
         };
-        // Another build opened ten minutes ago, long after this log was made: this one is over.
+        // The log was last written five minutes ago.  Another build opened a minute and a half ago, long after it
+        // went quiet: this one is over.
         assert_ne!(
-            state_after(600),
+            state_after(90),
             Some(RunState::Running),
             "a later build kept it running"
+        );
+        // The next step of a chained build began a minute after the last line: it may be writing still.
+        assert_eq!(
+            state_after(240),
+            Some(RunState::Running),
+            "a chained build's next step was ignored"
         );
         // A build that was already going when the log was made may still be writing to it.
         assert_eq!(state_after(7200), Some(RunState::Running));

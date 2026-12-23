@@ -121,15 +121,13 @@ pub fn watch(pid: u32, data: &Path) {
     if !wait_for_end(pid) {
         return;
     }
-    // The mark is written before a deliberate end, so by now it is there if there was one.
-    std::thread::sleep(Duration::from_millis(500));
-    if data.join("stopped").exists() {
-        return;
-    }
-    // Someone (a window, the connector) may have been quicker.
-    std::thread::sleep(Duration::from_secs(2));
-    if data.join("stopped").exists() || answering(data) {
-        return;
+    // The mark is written before a deliberate end, so it is there if there was one; a restart or an update may clear it
+    // again, and then the new monitor is what answers.  Look for either for a few seconds before taking it for a crash.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(500));
+        if data.join("stopped").exists() || answering(data) {
+            return;
+        }
     }
     let Some(exe) = installed() else {
         return;

@@ -825,6 +825,64 @@ class Containment(unittest.TestCase):
         ran = float((self.work / "ran").read_text())
         self.assertGreater(ran, order[0][1] + 1.4, "the command ran before it was held and let go")
 
+    def test_when_putting_the_command_in_its_container_fails_the_command_never_runs_and_is_gone(self):
+        os.environ["SPINE_RUN_ID"] = "0123456789abcdef"
+        real = {"hold": check.Job.hold, "release": check.Job.release}
+        try:
+            for step in ("hold", "release"):
+                check.DATA = Path(tempfile.mkdtemp())
+                marker = self.work / f"ran-{step}"
+
+                def failing(*args):
+                    raise OSError(f"{step} failed")
+                setattr(check.Job, step, failing)
+                os.environ["SPINE_RUN_ID"] = "0123456789abcdef"
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = check.run_watched(str(self.work), [sys.executable, "-c",
+                                             f"import time; time.sleep(2); open(r'{marker}', 'w')"], "x")
+                setattr(check.Job, step, real[step])
+                self.assertEqual(code, 1, step)
+                self.assertIn("Could not start", out.getvalue())
+                time.sleep(3)
+                self.assertFalse(marker.exists(), f"the command ran although {step} failed")
+        finally:
+            for step, function in real.items():
+                setattr(check.Job, step, function)
+            os.environ.pop("SPINE_RUN_ID", None)
+
+    def test_a_managed_run_that_cannot_keep_a_log_is_not_run_without_one(self):
+        os.environ["SPINE_RUN_ID"] = "0123456789abcdef"
+        blocker = self.work / "not-a-folder"
+        blocker.write_text("x", "utf-8")
+        check.DATA = blocker                        # runs\ cannot be made inside a file
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = check.run_watched(str(self.work), [sys.executable, "-c", f"open(r'{self.work / 'ran'}', 'w')"], "x")
+        finally:
+            os.environ.pop("SPINE_RUN_ID", None)
+        self.assertEqual(code, 127)
+        self.assertFalse((self.work / "ran").exists())
+        self.assertIn("Could not start", out.getvalue())
+
+    def test_a_run_refused_because_the_rules_changed_leaves_its_reason_as_its_log(self):
+        check.DATA = Path(tempfile.mkdtemp())
+        (self.work / ".spine.json").write_text('{"full": "echo one"}', "utf-8")
+        check.trust(str(self.work))
+        os.environ.update(SPINE_RUN_ID="0123456789abcdef", SPINE_NO_START="1")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = check.main(["profile", "--in", str(self.work), "--digest", "0" * 64, "full"])
+        finally:
+            os.environ.pop("SPINE_RUN_ID", None)
+            os.environ.pop("SPINE_NO_START", None)
+        self.assertEqual(code, 2)
+        logs = list((check.DATA / "runs").glob("*-0123456789abcdef.log"))
+        self.assertEqual(len(logs), 1)
+        text = logs[0].read_text("utf-8")
+        self.assertIn("Could not start", text)
+        self.assertIn("[check] exit 126", text)
+        self.assertTrue(logs[0].with_suffix(".done").exists())
+
     def test_a_run_that_is_not_managed_leaves_its_helpers_alone(self):
         import subprocess
         (self.work / "job.py").write_text(

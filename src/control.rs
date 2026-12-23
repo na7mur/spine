@@ -330,6 +330,15 @@ pub fn allow(
     let real =
         canonical_folder(folder).map_err(|e| format!("Not an existing local folder ({e})."))?;
     let shown = real.to_string_lossy().into_owned();
+    // Allowing the project again (say, to add --any-command) keeps the work folder it already had.
+    let kept = match worktrees {
+        Some(_) => None,
+        None => read_allowed(data)
+            .into_iter()
+            .find(|a| a.root.to_string_lossy().eq_ignore_ascii_case(&shown))
+            .and_then(|a| a.worktrees)
+            .map(|w| w.to_string_lossy().into_owned()),
+    };
     // A work folder is only for a project that is a repository of its own, and has to be a place of its own.
     let parent = match worktrees {
         Some(raw) => {
@@ -342,7 +351,7 @@ pub fn allow(
                     .into_owned(),
             )
         }
-        None => None,
+        None => kept.clone(),
     };
     edit_config(data, |list| {
         list.retain(|e| {
@@ -366,7 +375,12 @@ pub fn allow(
             "profiles from .spine.json only"
         },
         parent.map_or(String::new(), |p| format!(
-            ". Its git worktrees inside {p} run profiles only, and need no further approval"
+            ". Its git worktrees inside {p} run profiles only, and need no further approval{}",
+            if kept.is_some() {
+                " (the work folder approved before is kept; --disallow takes it away)"
+            } else {
+                ""
+            }
         ))
     ))
 }
@@ -676,7 +690,22 @@ impl Control {
             })
             .collect();
         let _ = std::fs::create_dir_all(&self.data);
-        let _ = std::fs::write(self.data.join("started.json"), json!(list).to_string());
+        // Whole or not at all: a crash in the middle of saving must not leave a list that cannot be read, because the
+        // request ids in it are what stop a retried start from running a command twice.
+        let side = self.data.join("started.json.new");
+        if std::fs::write(&side, json!(list).to_string()).is_ok() {
+            let _ = std::fs::rename(&side, self.data.join("started.json"));
+        }
+    }
+
+    /// Whether the run's log folder holds a file for it (`.log` once it began, `.done` once its command ended).
+    fn has_run_file(&self, id: &str, ending: &str) -> bool {
+        let tail = format!("-{id}{ending}");
+        std::fs::read_dir(self.data.join("runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(&tail))
     }
 
     /// The window that was asked for has been opened (or never could be).
@@ -704,25 +733,35 @@ impl Control {
         // that run, never a second one.  The same id for a different request is refused, and a new id is a rerun on
         // purpose.  (Kept in the saved list, so it also survives a restart of Spine; the list is capped.)
         if !request.is_empty() {
-            if let Some(old) = self
+            let found = self
                 .table
                 .iter()
                 .find(|s| s.request == request && now - s.at < REMEMBER_REQUEST)
-            {
-                return if old.key == key {
-                    Reserved::Existing(old.id.clone())
+                .cloned();
+            if let Some(old) = found {
+                // A start that never became a run (its wrapper is gone and it never wrote a log) must not pin the id: the
+                // retry it invites would be told "lost" for an hour.  Nothing was started, so nothing is forgotten.
+                let never = !alive(&old, now)
+                    && now - old.at > STARTING + 10.0
+                    && !self.has_run_file(&old.id, ".log");
+                if never {
+                    self.table.retain(|s| s.id != old.id);
                 } else {
-                    Reserved::Refused("request_id_reused")
-                };
+                    return if old.key == key {
+                        Reserved::Existing(old.id.clone())
+                    } else {
+                        Reserved::Refused("request_id_reused")
+                    };
+                }
             }
         }
-        // Without a request id, only the same thing still running is not a second run.  With one that is new, the caller
-        // meant it: a run that has just ended may still have its wrapper finishing up, which is no reason to give it back.
-        let same = |s: &&Started| !s.cancelled && alive(s, now) && s.key == key;
-        if request.is_empty() {
-            if let Some(found) = self.table.iter().find(same) {
-                return Reserved::Existing(found.id.clone());
-            }
+        // The same thing still going is not a second run, whatever the request id.  One whose command has ended but whose
+        // wrapper is still finishing up is over: a new id for it is a rerun on purpose.
+        let same = |s: &&Started| {
+            !s.cancelled && alive(s, now) && s.key == key && !self.has_run_file(&s.id, ".done")
+        };
+        if let Some(found) = self.table.iter().find(same) {
+            return Reserved::Existing(found.id.clone());
         }
         self.recent.retain(|t| now - t < 60.0);
         if self.live(now).len() >= MOST_LIVE {
@@ -741,13 +780,18 @@ impl Control {
             window,
             ..Default::default()
         });
-        // The oldest finished ones go first; a run that is still going is never forgotten.
-        while self.table.len() > 60 {
+        // A run that is still going is never forgotten, and neither is a request id still within its hour; the oldest
+        // finished ones beyond that go first.
+        self.table
+            .retain(|s| alive(s, now) || now - s.at < REMEMBER_REQUEST);
+        while self.table.len() > 200 {
             match self.table.iter().position(|s| !alive(s, now)) {
                 Some(at) => self.table.remove(at),
                 None => break,
             };
         }
+        // Saved before anything is launched, so a crash right after still knows this request.
+        self.save();
         Reserved::New(id)
     }
 
@@ -892,9 +936,14 @@ pub fn start_run(shared: &Shared, port: u16, p: &HashMap<String, String>) -> Val
         .reserve(key, &request, window, monitor_core::text::now());
     let id = match reserved {
         Reserved::Existing(id) => {
-            let mut said = shared.lock().run_brief(&id);
+            let mut monitor = shared.lock();
+            let mut said = monitor.run_brief(&id);
             said["ok"] = json!(true);
             said["already"] = json!(true);
+            // So a stable request id that gives back an old result is seen for what it is.
+            if let Some(s) = monitor.control.entry(&id) {
+                said["age_seconds"] = json!((monitor_core::text::now() - s.at).max(0.0).round());
+            }
             return said;
         }
         Reserved::Refused(why) => return refuse(why),
@@ -1375,6 +1424,10 @@ mod tests {
         let list = read_allowed(&data);
         assert_eq!(list.len(), 1);
         assert!(list[0].any_command && list[0].worktrees.is_some());
+        // Allowing the project again, to change another setting, keeps its work folder.
+        let said = allow(&data, &project.to_string_lossy(), true, None).unwrap();
+        assert!(said.contains("kept"), "{said}");
+        assert!(read_allowed(&data)[0].worktrees.is_some());
         let canon = |p: &Path| canonical_folder(&p.to_string_lossy()).unwrap();
         // The project itself, as before; a new worktree inside the work folder, profiles only.
         assert_eq!(
@@ -1680,6 +1733,20 @@ mod tests {
         };
         control.commit(&first, 4_000_000); // no such process: the run is over
         assert!(!alive(control.entry(&first).unwrap(), 200.0));
+        // It began (it wrote its log) and ended.
+        std::fs::create_dir_all(data.join("runs")).unwrap();
+        std::fs::write(
+            data.join("runs")
+                .join(format!("check-20261222-000000-{first}.log")),
+            "x",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("runs")
+                .join(format!("check-20261222-000000-{first}.done")),
+            "{}",
+        )
+        .unwrap();
         assert!(
             matches!(control.reserve(1, "tests", false, 200.0), Reserved::Existing(id) if id == first),
             "the run has ended, the reply was lost: the same request gives the original run"
@@ -1704,9 +1771,77 @@ mod tests {
             panic!()
         };
         again.commit(&stopped, 4_000_000);
+        std::fs::write(
+            data.join("runs")
+                .join(format!("check-20261222-000001-{stopped}.log")),
+            "x",
+        )
+        .unwrap();
         again.finish_stop(&stopped, true);
         assert!(
             matches!(again.reserve(5, "x", false, 401.0), Reserved::Existing(id) if id == stopped)
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_start_that_never_became_a_run_does_not_pin_its_request_id() {
+        let data = temp("never-ran");
+        let mut control = Control::load(&data);
+        let Reserved::New(first) = control.reserve(1, "again", false, 100.0) else {
+            panic!()
+        };
+        control.commit(&first, 4_000_000); // the wrapper died at once and wrote no log
+        let Reserved::New(second) = control.reserve(1, "again", false, 200.0) else {
+            panic!("the retry with the same id must start the run, not be told it is lost")
+        };
+        assert_ne!(first, second);
+        assert!(
+            control.entry(&first).is_none(),
+            "the entry of the start that never was is gone"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_same_thing_still_going_is_one_run_whatever_the_request_id_but_one_that_ended_is_not() {
+        let data = temp("same-going");
+        let mut control = Control::load(&data);
+        let Reserved::New(first) = control.reserve(7, "a", false, 100.0) else {
+            panic!()
+        };
+        // Still starting (no process yet): a new id for the same thing is the same run.
+        assert!(
+            matches!(control.reserve(7, "b", false, 101.0), Reserved::Existing(id) if id == first)
+        );
+        // Its command has ended (its .done is written) though the wrapper lingers: a new id is a rerun.
+        std::fs::create_dir_all(data.join("runs")).unwrap();
+        std::fs::write(
+            data.join("runs")
+                .join(format!("check-20261222-000000-{first}.done")),
+            "{}",
+        )
+        .unwrap();
+        assert!(matches!(
+            control.reserve(7, "c", false, 102.0),
+            Reserved::New(_)
+        ));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_saved_list_is_whole_and_a_request_is_saved_before_anything_starts() {
+        let data = temp("saved");
+        let mut control = Control::load(&data);
+        let Reserved::New(id) = control.reserve(3, "keep", false, 100.0) else {
+            panic!()
+        };
+        // Nothing was committed (a crash before the wrapper began): the request is still known after a restart.
+        let again = Control::load(&data);
+        assert!(again.entry(&id).is_some());
+        assert!(
+            !data.join("started.json.new").exists(),
+            "no half-written side file is left"
         );
         let _ = std::fs::remove_dir_all(&data);
     }

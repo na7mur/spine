@@ -89,10 +89,25 @@ def start():
     return wait(True)
 
 
+lines = None
+
+
+def pump(mcp):
+    """One reader for the connector's output, so an answer that arrives after a timeout is not lost."""
+    import queue
+    import threading
+    global lines
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in mcp.stdout], daemon=True).start()
+
+
 def ask(mcp, number, method, params=None):
     mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params or {}}) + "\n")
     mcp.stdin.flush()
-    line = mcp.stdout.readline()
+    try:
+        line = lines.get(timeout=30)
+    except Exception:
+        return {}
     return json.loads(line)["result"] if line else {}
 
 
@@ -102,13 +117,11 @@ def send(mcp, number, method, params=None):
 
 
 def read_answer(mcp, within):
-    """The next line the connector writes, or None when it says nothing in `within` seconds."""
-    import threading
-    box = []
-    reader = threading.Thread(target=lambda: box.append(mcp.stdout.readline()), daemon=True)
-    reader.start()
-    reader.join(within)
-    return json.loads(box[0]) if box and box[0] else None
+    """The next answer the connector writes, or None when it says nothing in `within` seconds."""
+    try:
+        return json.loads(lines.get(timeout=within))
+    except Exception:
+        return None
 
 
 def answers(mcp, number):
@@ -141,6 +154,7 @@ mcp = None
 try:
     check(start(), "the monitor started")
     mcp = subprocess.Popen([str(exe), "--mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    pump(mcp)
     ask(mcp, 1, "initialize", {"protocolVersion": "2024-11-05"})
     check(answers(mcp, 2), "the connector answers before the update")
     version = subprocess.run([str(NEW), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()

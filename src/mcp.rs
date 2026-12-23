@@ -926,16 +926,34 @@ fn tools() -> Vec<Value> {
     list
 }
 
-/// Tool calls answered at the same time.  A call that waits (run_wait) must never hold up a stop or a status question,
-/// and more than this at once is far more than any client sends.
-const MOST_CALLS: usize = 16;
+/// Tool calls answered at the same time.  Calls that wait (`run_wait`, `wait_for_first_error`) have fewer places than
+/// all calls together, so abandoned waits can never leave no room for a stop, a status or a question.
+const MOST_CALLS: usize = 32;
+const MOST_WAITS: usize = 8;
+
+/// A place among the calls in flight; given back when the call ends, however it ends.
+struct Place {
+    all: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    waits: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.all.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(waits) = &self.waits {
+            waits.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
 
 /// Reads one JSON message per line until the client goes away.  A tool call runs on a thread of its own and its answer
 /// is written whole when it is ready, in whatever order they finish (JSON-RPC matches them by id).
 pub fn serve(data: PathBuf) {
-    let mcp = std::sync::Arc::new(Mcp { data });
-    let out = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
-    let busy = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let mcp = Arc::new(Mcp { data });
+    let out = Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let (all, waits) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let answer = {
         let out = out.clone();
         move |id: Value, result: Option<Value>| {
@@ -947,6 +965,10 @@ pub fn serve(data: PathBuf) {
             let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
             writeln!(out, "{reply}").and_then(|()| out.flush()).is_ok()
         }
+    };
+    let said = |error: &str, hint: &str| {
+        let said = json!({"ok": false, "error": error, "hint": hint});
+        json!({"content": [{"type": "text", "text": said.to_string()}], "isError": true})
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -962,23 +984,47 @@ pub fn serve(data: PathBuf) {
             }
             continue;
         }
-        if busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MOST_CALLS {
-            busy.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            let said = json!({"ok": false, "error": "busy", "hint": "Too many tool calls at once. Wait for one to finish."});
-            let told =
-                json!({"content": [{"type": "text", "text": said.to_string()}], "isError": true});
+        let waiting = matches!(
+            message["params"]["name"].as_str(),
+            Some("run_wait" | "wait_for_first_error")
+        );
+        // Taken before the answer is known, given back by `Place` when the thread is done with it.
+        let mut place = Place {
+            all: all.clone(),
+            waits: None,
+        };
+        let over_all = all.fetch_add(1, Ordering::SeqCst) >= MOST_CALLS;
+        let over_waits = waiting && !over_all && {
+            place.waits = Some(waits.clone());
+            waits.fetch_add(1, Ordering::SeqCst) >= MOST_WAITS
+        };
+        let full = over_all || over_waits;
+        if full {
+            drop(place);
+            let told = said(
+                "busy",
+                "Too many tool calls are waiting at once. Wait for one to finish; stops and status questions still get through.",
+            );
             if !answer(message["id"].clone(), Some(told)) {
                 break;
             }
             continue;
         }
-        let (mcp, answer, busy) = (mcp.clone(), answer.clone(), busy.clone());
+        let (mcp, answer) = (mcp.clone(), answer.clone());
         std::thread::spawn(move || {
-            let result = mcp.handle(&message);
-            busy.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            let _place = place;
+            // A call that panics still gets an answer, and its place comes back.
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mcp.handle(&message)))
+                    .unwrap_or_else(|_| Some(said_panic()));
             answer(message["id"].clone(), result);
         });
     }
+}
+
+fn said_panic() -> Value {
+    let said = json!({"ok": false, "error": "garbled", "hint": "That call failed inside Spine. Try again in a moment."});
+    json!({"content": [{"type": "text", "text": said.to_string()}], "isError": true})
 }
 
 #[cfg(test)]

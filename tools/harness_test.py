@@ -276,6 +276,24 @@ def main():
     ended, _ = c.parse(got["result"]) if got else ({}, False)
     check(ended.get("state") == "cancelled" and time.time() - began < 25, f"the wait itself ended when the run did ({ended.get('state')})")
 
+    # ---- abandoned waits cannot take every place ------------------------------------------------------------------------
+    said, _ = c.call("run_start", folder=str(PROJ), profile="slow", window=False, request_id="many-waits")
+    many = said["run"]
+    pending = [c.start("run_wait", run=many, seconds=60, until="end") for _ in range(9)]
+    time.sleep(1.5)
+    refused = [n for n in pending if c.has_answer(n)]
+    check(len(refused) == 1, f"the ninth wait is turned away at once ({len(refused)} answered early)")
+    if refused:
+        got, _ = c.parse(c.take(refused[0], 5)["result"])
+        check(got.get("error") == "busy" and "hint" in got, "and told to wait for one to finish")
+    said, _ = c.call("service", action="status")
+    check(said["up"] and c.took < 3, "while a status question still gets through")
+    said, _ = c.call("run_stop", run=many)
+    check(said["ok"] and said["result"] == "stopped", "and so does a stop")
+    for n in pending:
+        if n not in refused:
+            c.take(n, 30)
+
     # ---- a work folder, approved once for the project --------------------------------------------------------------------------
     repo, trees, away = work / "wt-proj", work / "wt-trees", work / "wt-away"
     for d in (repo, trees, away):
