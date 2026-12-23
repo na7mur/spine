@@ -52,6 +52,36 @@ fn script_crash(log: &str) -> Option<String> {
     if let Some(c) = re!(r"(?m)^(?:Uncaught )?((?:\w+)?Error: .+)\r?\n(?:.*\n)*?\s+at (?:.* \()?([^()\n]+?):(\d+):\d+\)?").captures(log) {
         return Some(format!("Node stopped with an error: {} ({}:{})", cut(c[1].trim(), 160), name(&c[2]), &c[3]));
     }
+    // PowerShell 7: "Exception: C:\x\run.ps1:25", a "Line |" excerpt, and the message after the "~~~" marks.
+    let log = &re!(ANSI).replace_all(log, "").into_owned();
+    if let Some(c) = re!(r"(?m)^\w*(?:Exception|Error): (.+\.ps1):(\d+)\s*$")
+        .captures_iter(log)
+        .last()
+    {
+        let after = &log[c.get(0).map_or(0, |m| m.end())..];
+        let said = re!(r"(?m)^\s+\| ([^~\s].*)$")
+            .captures(after)
+            .map(|m| cut(m[1].trim(), 160).to_string());
+        if let Some(said) = said {
+            return Some(format!(
+                "PowerShell stopped with an error: {said} ({}:{})",
+                name(&c[1]),
+                &c[2]
+            ));
+        }
+    }
+    // Windows PowerShell 5: the message, then "At C:\x\run.ps1:25 char:5".
+    if let Some(c) = re!(r"(?m)^(\S[^\r\n]*)\r?\n\s*At (.+\.ps1):(\d+) char:\d+")
+        .captures_iter(log)
+        .last()
+    {
+        return Some(format!(
+            "PowerShell stopped with an error: {} ({}:{})",
+            cut(c[1].trim(), 160),
+            name(&c[2]),
+            &c[3]
+        ));
+    }
     re!(r"(?m)^(\S+\.(?:sh|bash)): line (\d+): (.+)")
         .captures(log)
         .map(|c| {
@@ -75,6 +105,88 @@ mod tests {
             run.feed(&h, line, false, 1_797_000_001.0);
         }
         run
+    }
+
+    #[test]
+    fn a_crashed_powershell_step_shows_its_own_error_with_file_and_line() {
+        // Real PowerShell 7 output of a build script that threw, colours and all.
+        let why = fed(&[
+            "\x1b[31;1mException: \x1b[0mC:\\kit\\tools\\build-windows.ps1:25\x1b[0m",
+            "\x1b[36;1mLine |\x1b[0m",
+            "\x1b[36;1m  25 | \x1b[0m . DE -ne 0) { \x1b[36;1mthrow \"$what failed\"\x1b[0m .",
+            "\x1b[36;1m     | \x1b[31;1m               ~~~~~~~~~~~~~~~~~~~~~\x1b[0m",
+            "\x1b[36;1m     | \x1b[31;1mSettings check failed (exit code 3). Nothing was built.\x1b[0m",
+        ])
+        .diagnose()
+        .0;
+        assert!(why.contains("Settings check failed (exit code 3)"), "{why}");
+        assert!(why.contains("build-windows.ps1:25"), "{why}");
+        let five = fed(&[
+            "Build step failed: no disk space",
+            "At C:\\kit\\tools\\pack.ps1:9 char:3",
+            "+   throw \"x\"",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            five.contains("no disk space") && five.contains("pack.ps1:9"),
+            "{five}"
+        );
+    }
+
+    #[test]
+    fn a_node_test_a_python_test_and_a_formatting_check_are_named() {
+        let node = fed(&[
+            "\u{2716} failing tests:",
+            "",
+            "test at tests\\pickers.test.mjs:260:1",
+            "\u{2716} real core: the quality choice survives a restart (15652.1591ms)",
+            "  page.waitForFunction: Timeout 15000ms exceeded.",
+            "[check] exit 1",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            node.contains("1 test(s) failed")
+                && node.contains("the quality choice survives a restart (pickers.test.mjs:260)"),
+            "{node}"
+        );
+        let py = fed(&[
+            "FAIL: test_every_file_names_the_same_version (test_spine.Versions.test_every_file_names_the_same_version)",
+            "AssertionError: Lists differ",
+            "FAILED (failures=1)",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            py.contains("First: test_every_file_names_the_same_version"),
+            "{py}"
+        );
+        let fmt = fed(&[
+            "Diff in \\\\?\\C:\\kit\\mediadock\\realm4-app\\src-tauri\\src\\lib.rs:186:",
+            " #[tauri::command]",
+            "[check] exit 1",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            fmt.contains("Formatting is not tidy") && fmt.contains("src/lib.rs:186"),
+            "{fmt}"
+        );
+    }
+
+    #[test]
+    fn an_old_rust_compiler_is_said_plainly() {
+        let why = fed(&[
+            "error: rustc 1.90.0 is not supported by the following packages:",
+            "  tauri@2.13.1 requires rustc 1.92",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            why.contains("too old") && why.contains("1.90.0") && why.contains("1.92"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -1103,6 +1215,12 @@ pub struct Run {
     partial_bad: usize,
     percent: u32,
     failed_tests: Vec<String>,
+    /// The first place `cargo fmt --check` wants changed, "file:line".
+    fmt_diff: Option<String>,
+    /// A Node test's "test at file:line" line, kept until the name that follows it.
+    node_at: Option<String>,
+    /// Node's closing "failing tests:" list has begun: only the names in it count.
+    node_failing: bool,
     guessed: Vec<String>,
     pub crates: u64,
     pub crate_name: String,
@@ -1212,6 +1330,9 @@ impl Run {
             partial_bad: 0,
             percent: 0,
             failed_tests: vec![],
+            fmt_diff: None,
+            node_at: None,
+            node_failing: false,
             guessed: vec![],
             crates: 0,
             crate_name: String::new(),
@@ -1723,7 +1844,10 @@ impl Run {
                 self.skipped.push(cut(&m[1], 200).to_string());
             }
         }
-        if line.starts_with("FAILED ") && self.failed_tests.len() < 500 {
+        if line.starts_with("FAILED ")
+            && !line.starts_with("FAILED (")
+            && self.failed_tests.len() < 500
+        {
             self.failed_tests.push(skip(line, 7).to_string());
         }
         // cargo test names a failure twice: "test a::b ... FAILED" and, after, "---- a::b stdout ----".
@@ -1739,6 +1863,48 @@ impl Run {
                     .any(|t| t.split(" - ").next() == Some(&name))
             {
                 self.failed_tests.push(name);
+            }
+        }
+        // Python unittest ("FAIL: test_x (module.Class.test_x)") and Node's runner ("test at f.mjs:9:1" then "✖ name (12ms)").
+        let other_name = if let Some(c) = re!(r"^(?:FAIL|ERROR): (\w+) \(").captures(line) {
+            Some(c[1].to_string())
+        } else if let Some(c) = re!(r"^test at (.+?):(\d+):\d+$").captures(trimmed) {
+            self.node_at = Some(format!(
+                "{}:{}",
+                c[1].rsplit(['\\', '/']).next().unwrap_or(&c[1]),
+                &c[2]
+            ));
+            None
+        } else if trimmed == "\u{2716} failing tests:" {
+            self.node_failing = true;
+            None
+        } else if let Some(c) = re!(r"^✖ (.+?) \([\d.]+ms\)$")
+            .captures(trimmed)
+            .filter(|_| self.node_failing)
+        {
+            Some(match self.node_at.take() {
+                Some(at) => format!("{} ({at})", &c[1]),
+                None => c[1].to_string(),
+            })
+        } else {
+            None
+        };
+        if let Some(name) = other_name {
+            if self.failed_tests.len() < 500
+                && !self.failed_tests.iter().any(|t| t.starts_with(&name))
+            {
+                self.failed_tests.push(name);
+            }
+        }
+        if self.fmt_diff.is_none() {
+            if let Some(c) = re!(r"^Diff in (.+?):(\d+):\s*$").captures(line) {
+                let path = c[1].trim_start_matches(r"\\?\");
+                let short: Vec<&str> = path.rsplit(['\\', '/']).take(3).collect();
+                self.fmt_diff = Some(format!(
+                    "{}:{}",
+                    short.into_iter().rev().collect::<Vec<_>>().join("/"),
+                    &c[2]
+                ));
             }
         }
         if line.starts_with("E  ") && self.asserts.len() < 20 {
@@ -2058,6 +2224,25 @@ impl Run {
             .find(|w| {
                 !re!(r"^(?:test failed|\d+ targets? failed|process didn't exit)").is_match(w)
             });
+        if let Some(c) =
+            re!(r"rustc ([\d.]+) is not supported by the following packages").captures(&everything)
+        {
+            let newest = re!(r"requires rustc ([\d.]+)")
+                .captures_iter(&everything)
+                .map(|n| n[1].to_string())
+                .max_by_key(|v| {
+                    v.split('.')
+                        .map(|p| p.parse::<u32>().unwrap_or(0))
+                        .collect::<Vec<_>>()
+                });
+            let needs = newest
+                .map(|n| format!(", and the project needs {n}"))
+                .unwrap_or_default();
+            return (
+                format!("The Rust compiler is too old: rustc {}{needs}.", &c[1]),
+                "Use a newer toolchain (for example set RUSTUP_TOOLCHAIN) and run it again.".into(),
+            );
+        }
         if let Some(what) = what.filter(|_| rust && !tests_failed_only) {
             let at = group(re!(r"--> (\S+:\d+)"), 1)
                 .map(|w| format!(" ({w})"))
@@ -2078,6 +2263,12 @@ impl Run {
                 reason += &format!(" First: {}", first.split(" - ").next().unwrap_or(first));
             }
             return (reason, "Run the failed test alone 3 times: if it passes, the PC was busy; if not, it is a real bug.".into());
+        }
+        if let Some(at) = &self.fmt_diff {
+            return (
+                format!("Formatting is not tidy: {at} (and maybe more)."),
+                "Run cargo fmt, then run the check again.".into(),
+            );
         }
         if let Some(module) = group(re!(r"No module named '([^']+)'"), 1) {
             return (
