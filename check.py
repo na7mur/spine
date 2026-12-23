@@ -224,13 +224,14 @@ def changed_files(folder: Path) -> list[str]:
     return sorted(set(git("diff", "--name-only", "--relative", "HEAD") + git("ls-files", "--others", "--exclude-standard")))
 
 
-def plan(folder: str) -> dict:
-    """Which commands cover what changed: rules from .spine.json, else pytest files named after the changed ones."""
+def plan(folder: str, rules: "bytes | None | bool" = False) -> dict:
+    """Which commands cover what changed: rules from .spine.json, else pytest files named after the changed ones.
+    `rules`: the bytes of .spine.json as already read (None: there is none), so a caller that also checks trust uses
+    the very same bytes; left out, the file is read here."""
     root = Path(folder).resolve()
+    data = read_rules(root) if rules is False else rules
     try:
-        config = json.loads((root / ".spine.json").read_text("utf-8-sig"))
-    except OSError:
-        config = {}
+        config = {} if data is None else json.loads(data.decode("utf-8-sig"))
     except ValueError:
         raise SystemExit(".spine.json is not valid JSON.")
     commands, uncovered, tests = [], [], []
@@ -256,20 +257,34 @@ def plan(folder: str) -> dict:
     return {"commands": list(dict.fromkeys(commands)), "not_covered": uncovered[:20]}
 
 
-def rules_digest(folder: str) -> str:
+def read_rules(folder) -> "bytes | None":
+    """The bytes of the project's .spine.json, read once; None when there is no such file.  Whatever is checked
+    (trusted, same as at start) and whatever is run must come from these bytes, never from a second read."""
     try:
-        return hashlib.sha256((Path(folder).resolve() / ".spine.json").read_bytes()).hexdigest()
+        return (Path(folder).resolve() / ".spine.json").read_bytes()
     except OSError:
-        return ""
+        return None
 
 
-def trusted(folder: str) -> bool:
-    """A project's .spine.json holds shell commands: they run only after someone here has said yes to this version."""
-    digest_now = rules_digest(folder)
+def digest_of(data: "bytes | None") -> str:
+    return "" if data is None else hashlib.sha256(data).hexdigest()
+
+
+def rules_digest(folder: str) -> str:
+    return digest_of(read_rules(folder))
+
+
+def trusted(folder: str, digest: "str | None" = None, project: str = "") -> bool:
+    """A project's .spine.json holds shell commands: they run only after someone here has said yes to this version.
+    `digest`: that of bytes the caller has already read (left out, the file is read now).  `project`: the project this
+    folder was approved as a work folder of; its rules count when they are byte for byte the ones trusted there."""
+    digest_now = rules_digest(folder) if digest is None else digest
     if not digest_now:
         return True                                 # no rules file: only Spine's own pytest commands
     saved = slowness.load(DATA / "trusted.json", {})
-    return saved.get(str(Path(folder).resolve())) == digest_now
+    if saved.get(str(Path(folder).resolve())) == digest_now:
+        return True
+    return bool(project) and saved.get(str(Path(project).resolve())) == digest_now
 
 
 def trust(folder: str) -> int:
@@ -281,14 +296,15 @@ def trust(folder: str) -> int:
 
 
 def run_affected(folder: str) -> int:
-    todo = plan(folder)
+    rules = read_rules(folder)                      # once: the plan and the trust check use the same bytes
+    todo = plan(folder, rules)
     if todo["not_covered"] and not todo["commands"]:
         print("No rule covers: " + ", ".join(todo["not_covered"]) + "\nRun the full check, or add rules to .spine.json.")
         return 2
     if not todo["commands"]:
         print("Nothing changed.")
         return 0
-    if not trusted(folder):
+    if not trusted(folder, digest_of(rules)):
         print("These commands come from .spine.json, which has not been trusted here:")
         print("\n".join("  " + command for command in todo["commands"]))
         print("If they are what you expect: check.py trust --in <folder>")
@@ -1103,22 +1119,33 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     return 1 if code else 2 if (wrong if more else unproven) else 0
 
 
-def profile_command(folder: str, name: str) -> tuple[str, str]:
-    """(command line, "") for a named command of the project's own .spine.json, or ("", the reason it cannot run).
-    "full" is the rule file's `full` command; any other name is under `commands`.  Trust is checked here, in the one
-    place that knows how, every time a run starts."""
+def profile_checked(folder: str, name: str, expect: str = "", project: str = "") -> tuple[str, str, str]:
+    """(command line, "", digest) for a named command of the project's own .spine.json, or ("", the reason it cannot
+    run, "").  "full" is the rule file's `full` command; any other name is under `commands`.  The file is read once:
+    trust is checked on those bytes and the command comes out of them.  `expect`: the digest the starter saw, so a file
+    changed between the starter and the run is refused.  Trust is checked here, in the one place that knows how, every
+    time a run starts."""
+    data = read_rules(folder)
+    if data is None:
+        return "", "no_such_profile", ""
+    digest = digest_of(data)
     try:
-        rules = json.loads((Path(folder) / ".spine.json").read_text("utf-8-sig"))
-    except OSError:
-        return "", "no_such_profile"
+        rules = json.loads(data.decode("utf-8-sig"))
     except ValueError:
-        return "", "bad_rules_file"
+        return "", "bad_rules_file", ""
+    if not isinstance(rules, dict):
+        return "", "bad_rules_file", ""
     command = rules.get("full") if name == "full" else (rules.get("commands") or {}).get(name)
     if not isinstance(command, str) or not command.strip():
-        return "", "no_such_profile"
-    if not trusted(folder):
-        return "", "untrusted_profile"
-    return command, ""
+        return "", "no_such_profile", ""
+    if not trusted(folder, digest, project) or (expect and digest != expect):
+        return "", "untrusted_profile", ""
+    return command, "", digest
+
+
+def profile_command(folder: str, name: str, project: str = "") -> tuple[str, str]:
+    command, why, _ = profile_checked(folder, name, "", project)
+    return command, why
 
 
 def start(argv: list[str]) -> int:
@@ -1134,7 +1161,7 @@ def start(argv: list[str]) -> int:
         if argv[i] == "--":
             cut = i
             break
-        if argv[i] in ("--in", "--id", "--title", "--profile") and i + 1 < len(argv):
+        if argv[i] in ("--in", "--id", "--title", "--profile", "--project") and i + 1 < len(argv):
             values[argv[i]] = argv[i + 1]
             i += 2
         else:
@@ -1144,10 +1171,13 @@ def start(argv: list[str]) -> int:
         return answer(ok=False, error="bad_request")
     name = values.get("--profile", "")
     if name:
-        command, why = profile_command(folder, name)
+        project = values.get("--project", "")
+        command, why, digest = profile_checked(folder, name, "", project)
         if why:
             return answer(ok=False, error=why)
-        runner = [sys.executable, str(Path(__file__).resolve()), "profile", "--in", folder, name]
+        # The run reads the file once more and refuses it if it is no longer these very bytes.
+        runner = [sys.executable, str(Path(__file__).resolve()), "profile", "--in", folder, "--digest", digest,
+                  "--project", project, name]
     elif cut < len(argv) - 1:
         runner = [sys.executable, str(Path(__file__).resolve()), "run", "--in", folder, "--"] + argv[cut + 1:]
     else:
@@ -1188,8 +1218,10 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["profile"] and len(argv) > 1:
         folder = argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd()
         title = argv[argv.index("--title") + 1] if "--title" in argv else ""
-        name = [a for i, a in enumerate(argv[1:], 1) if a not in ("--in", "--title") and argv[i - 1] not in ("--in", "--title")][0]
-        command, why = profile_command(folder, name)
+        flags = ("--in", "--title", "--digest", "--project")
+        name = [a for i, a in enumerate(argv[1:], 1) if a not in flags and argv[i - 1] not in flags][0]
+        given = lambda flag: argv[argv.index(flag) + 1] if flag in argv[:-1] else ""
+        command, why, _ = profile_checked(folder, name, given("--digest"), given("--project"))
         if why:
             print(f"Cannot run profile {name}: {why}")
             return 2
