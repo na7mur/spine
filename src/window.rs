@@ -870,7 +870,14 @@ fn frame(c: &Canvas, s: &State) {
         false,
     );
     let pop_over = hovered(s, Control::PopOut);
-    link(c, popout_rect(s.pinned).0 + 2.0, 120.0, "Pop out", pop_over, false);
+    link(
+        c,
+        popout_rect(s.pinned).0 + 2.0,
+        120.0,
+        "Pop out",
+        pop_over,
+        false,
+    );
     for (index, (label, _, _)) in BUTTONS.iter().enumerate() {
         let label = *label;
         let r = button_rect(index);
@@ -1388,7 +1395,10 @@ fn main_page(c: &Canvas, s: &State) {
         let ran = run["tests"]["done"].as_u64().unwrap_or(0);
         let failed = run["tests"]["failed"].as_u64().unwrap_or(0);
         let counts = if ran > 0 || failed > 0 {
-            format!(" \u{b7} {} passed, {failed} failed", ran.max(failed) - failed)
+            format!(
+                " \u{b7} {} passed, {failed} failed",
+                ran.max(failed) - failed
+            )
         } else {
             String::new()
         };
@@ -2227,6 +2237,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The light or dark look is one setting for the whole process: tests that choose it take turns.
+    static LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_click_finds_the_overview_row_under_it() {
         assert_eq!(overview_row_at(TOP + 20.0, 3), None, "above the first row");
@@ -2508,7 +2521,10 @@ mod tests {
                     slot.2
                 );
             }
-            assert!(pin.0 + pin.2 <= pop.0, "Pin runs into Pop out when pinned={pinned}");
+            assert!(
+                pin.0 + pin.2 <= pop.0,
+                "Pin runs into Pop out when pinned={pinned}"
+            );
         }
     }
 
@@ -2516,6 +2532,7 @@ mod tests {
     /// state, in light and dark.  Measured on the drawn pixels, not from the numbers the drawing code uses.
     #[test]
     fn the_mark_is_centred_on_the_verdict_word() {
+        let _look = LOOK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = gdi::start();
         let mut bad = vec![];
         for theme in ["light", "dark"] {
@@ -2533,11 +2550,18 @@ mod tests {
                 let (top, bottom) = (TOP as i32 + 5, TOP as i32 + 50);
                 let rows = |x: i32, w: i32| c.ink_per_row((x, top, w, bottom - top), (W, H), p.bg);
                 let (mark, word) = (rows(20, 36), rows(61, 200));
-                let used: Vec<usize> = mark.iter().enumerate().filter(|x| *x.1 > 0).map(|x| x.0).collect();
+                let used: Vec<usize> = mark
+                    .iter()
+                    .enumerate()
+                    .filter(|x| *x.1 > 0)
+                    .map(|x| x.0)
+                    .collect();
                 let mx = *word.iter().max().unwrap_or(&1) as f32;
                 let first = word.iter().position(|&v| v > 0);
                 let last = word.iter().rposition(|&v| v as f32 >= 0.4 * mx);
-                let (Some(first), Some(last), Some(a), Some(z)) = (first, last, used.first(), used.last()) else {
+                let (Some(first), Some(last), Some(a), Some(z)) =
+                    (first, last, used.first(), used.last())
+                else {
                     bad.push(format!("{theme} {state_name:?}: no mark or word drawn"));
                     continue;
                 };
@@ -2555,13 +2579,18 @@ mod tests {
     /// Pin and Pop out sit the same distance apart as the links at the top, whether Pin reads "Pin" or "Pinned".
     #[test]
     fn pin_and_pop_out_are_spaced_like_the_top_links() {
+        let _look = LOOK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = gdi::start();
         gdi::set_theme("dark");
         let gaps = |pinned: bool| -> (f32, f32, f32) {
             let c = Canvas::recording(W, H, 1.0);
             draw(&c, &state(json!({}), 0, false, pinned, ""));
             let t = c.texts();
-            let at = |words: &str| t.iter().find(|x| x.words == words).unwrap_or_else(|| panic!("{words} not drawn"));
+            let at = |words: &str| {
+                t.iter()
+                    .find(|x| x.words == words)
+                    .unwrap_or_else(|| panic!("{words} not drawn"))
+            };
             let pin = at(if pinned { "Pinned" } else { "Pin" });
             (
                 at("Pop out").x0 - pin.x1,
@@ -2573,7 +2602,10 @@ mod tests {
             let (pop, mode_to_auto, auto_to_page) = gaps(pinned);
             println!("pinned={pinned}: Pin to Pop out {pop:.1}px, top links {mode_to_auto:.1}px and {auto_to_page:.1}px");
             for top in [mode_to_auto, auto_to_page] {
-                assert!((pop - top).abs() <= 2.5, "Pin to Pop out is {pop:.1}px, the top links {top:.1}px (pinned={pinned})");
+                assert!(
+                    (pop - top).abs() <= 2.5,
+                    "Pin to Pop out is {pop:.1}px, the top links {top:.1}px (pinned={pinned})"
+                );
             }
         }
     }
@@ -2582,6 +2614,7 @@ mod tests {
     /// must be that control and nothing else, and the words drawn for it must lie inside its rectangle.
     #[test]
     fn every_control_answers_where_it_is_drawn() {
+        let _look = LOOK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = gdi::start();
         // A choice has been made, so the "Auto" link is there too.
         gdi::set_theme("dark");

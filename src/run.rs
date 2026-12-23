@@ -54,7 +54,14 @@ fn script_crash(log: &str) -> Option<String> {
     }
     re!(r"(?m)^(\S+\.(?:sh|bash)): line (\d+): (.+)")
         .captures(log)
-        .map(|c| format!("A shell script stopped: {} ({}:{})", cut(c[3].trim(), 160), name(&c[1]), &c[2]))
+        .map(|c| {
+            format!(
+                "A shell script stopped: {} ({}:{})",
+                cut(c[3].trim(), 160),
+                name(&c[1]),
+                &c[2]
+            )
+        })
 }
 
 #[cfg(test)]
@@ -115,7 +122,11 @@ mod tests {
         ])
         .diagnose();
         assert!(!why.0.contains("did not compile"), "{}", why.0);
-        assert!(why.0.contains("window::tests::the_mark_is_centred"), "{}", why.0);
+        assert!(
+            why.0.contains("window::tests::the_mark_is_centred"),
+            "{}",
+            why.0
+        );
         assert!(why.0.contains("1 test"), "{}", why.0);
     }
 
@@ -129,7 +140,10 @@ mod tests {
         ])
         .diagnose()
         .0;
-        assert!(why.starts_with("Rust did not compile: no method named"), "{why}");
+        assert!(
+            why.starts_with("Rust did not compile: no method named"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -1697,7 +1711,12 @@ impl Run {
             .or_else(|| re!(r"^---- (\S+) stdout ----$").captures(line))
             .map(|c| c[1].to_string());
         if let Some(name) = cargo_name {
-            if self.failed_tests.len() < 500 && !self.failed_tests.iter().any(|t| t.split(" - ").next() == Some(&name)) {
+            if self.failed_tests.len() < 500
+                && !self
+                    .failed_tests
+                    .iter()
+                    .any(|t| t.split(" - ").next() == Some(&name))
+            {
                 self.failed_tests.push(name);
             }
         }
@@ -2007,11 +2026,17 @@ impl Run {
         )
         .is_match(&everything);
         let tests_failed_only = !compile_error
-            && (tests_bad || self.summary.iter().any(|s| re!(r"\b[1-9]\d* failed\b").is_match(s)));
+            && (tests_bad
+                || self
+                    .summary
+                    .iter()
+                    .any(|s| re!(r"\b[1-9]\d* failed\b").is_match(s)));
         let what = re!(r"(?m)^error(\[E\d+\])?: (.+)")
             .captures_iter(&everything)
             .map(|c| c[2].to_string())
-            .find(|w| !re!(r"^(?:test failed|\d+ targets? failed|process didn't exit)").is_match(w));
+            .find(|w| {
+                !re!(r"^(?:test failed|\d+ targets? failed|process didn't exit)").is_match(w)
+            });
         if let Some(what) = what.filter(|_| rust && !tests_failed_only) {
             let at = group(re!(r"--> (\S+:\d+)"), 1)
                 .map(|w| format!(" ({w})"))

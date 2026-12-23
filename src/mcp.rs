@@ -1050,10 +1050,20 @@ mod tests {
         use super::test_counts;
         use serde_json::json;
         let c = test_counts(&json!({"tests": {"done": 5, "failed": 2}})).unwrap();
-        assert_eq!((c["passed"].as_u64(), c["failed"].as_u64(), c["ran"].as_u64()), (Some(3), Some(2), Some(5)));
+        assert_eq!(
+            (
+                c["passed"].as_u64(),
+                c["failed"].as_u64(),
+                c["ran"].as_u64()
+            ),
+            (Some(3), Some(2), Some(5))
+        );
         // a failed count with nothing else (a log that only said so) still reads sensibly
         let c = test_counts(&json!({"tests": {"done": 0, "failed": 1}})).unwrap();
-        assert_eq!((c["passed"].as_u64(), c["ran"].as_u64()), (Some(0), Some(1)));
+        assert_eq!(
+            (c["passed"].as_u64(), c["ran"].as_u64()),
+            (Some(0), Some(1))
+        );
         assert!(test_counts(&json!({"tests": {"done": 0, "failed": 0}})).is_none());
         assert!(test_counts(&json!({})).is_none());
     }

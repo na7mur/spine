@@ -881,24 +881,51 @@ impl Canvas {
     }
 
     /// For tests: how many pixels in each row of a rectangle (physical pixels) differ from `background` (0xRRGGBB).
-    pub fn ink_per_row(&self, rect: (i32, i32, i32, i32), size: (i32, i32), background: u32) -> Vec<usize> {
+    pub fn ink_per_row(
+        &self,
+        rect: (i32, i32, i32, i32),
+        size: (i32, i32),
+        background: u32,
+    ) -> Vec<usize> {
         extern "system" {
-            fn GetDIBits(dc: HANDLE, bmp: HANDLE, start: u32, lines: u32, bits: *mut u8, info: *mut u32, usage: u32) -> i32;
+            fn GetDIBits(
+                dc: HANDLE,
+                bmp: HANDLE,
+                start: u32,
+                lines: u32,
+                bits: *mut u8,
+                info: *mut u32,
+                usage: u32,
+            ) -> i32;
         }
         let (w, h) = size;
         let mut header: [u32; 10] = [40, w as u32, (-h) as u32, (32 << 16) | 1, 0, 0, 0, 0, 0, 0];
         let mut data = vec![0u8; (w * h * 4) as usize];
         // SAFETY: a live bitmap made by `recording`, a buffer of exactly w*h*4 bytes and a 40-byte header.
         unsafe {
-            GetDIBits(self.dc, self.bitmap, 0, h as u32, data.as_mut_ptr(), header.as_mut_ptr(), 0);
+            GetDIBits(
+                self.dc,
+                self.bitmap,
+                0,
+                h as u32,
+                data.as_mut_ptr(),
+                header.as_mut_ptr(),
+                0,
+            );
         }
-        let (r0, g0, b0) = ((background >> 16) as i32, ((background >> 8) & 255) as i32, (background & 255) as i32);
+        let (r0, g0, b0) = (
+            (background >> 16) as i32,
+            ((background >> 8) & 255) as i32,
+            (background & 255) as i32,
+        );
         (rect.1..rect.1 + rect.3)
             .map(|y| {
                 (rect.0..rect.0 + rect.2)
                     .filter(|&x| {
                         let i = ((y * w + x) * 4) as usize;
-                        let diff = (i32::from(data[i + 2]) - r0).abs() + (i32::from(data[i + 1]) - g0).abs() + (i32::from(data[i]) - b0).abs();
+                        let diff = (i32::from(data[i + 2]) - r0).abs()
+                            + (i32::from(data[i + 1]) - g0).abs()
+                            + (i32::from(data[i]) - b0).abs();
                         diff > 90
                     })
                     .count()

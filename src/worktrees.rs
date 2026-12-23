@@ -180,7 +180,10 @@ pub fn worktree_of(folder: &Path) -> Option<(PathBuf, PathBuf)> {
     loop {
         let dot_git = here.join(".git");
         if plain(&dot_git).is_some_and(|m| m.is_file()) {
-            let line = first_line(&dot_git)?.strip_prefix("gitdir:")?.trim().to_string();
+            let line = first_line(&dot_git)?
+                .strip_prefix("gitdir:")?
+                .trim()
+                .to_string();
             let named = if Path::new(&line).is_absolute() {
                 PathBuf::from(line)
             } else {
@@ -188,7 +191,8 @@ pub fn worktree_of(folder: &Path) -> Option<(PathBuf, PathBuf)> {
             };
             // <project>\.git\worktrees\<name>
             let common = real(&named)?.parent()?.parent()?.to_path_buf();
-            let project = (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))??;
+            let project = (common.file_name()? == ".git")
+                .then(|| common.parent().map(Path::to_path_buf))??;
             return Some((here, project));
         }
         match here.parent() {
@@ -205,7 +209,10 @@ pub fn worktree_of(folder: &Path) -> Option<(PathBuf, PathBuf)> {
 pub fn allow_command(folder: &Path, profile: Option<&Path>) -> Option<String> {
     let quote = |path: &Path| -> Option<String> {
         let text = path.to_string_lossy().into_owned();
-        if text.chars().any(|c| matches!(c, '$' | '`' | '"' | '\'' | '\n' | '\r')) {
+        if text
+            .chars()
+            .any(|c| matches!(c, '$' | '`' | '"' | '\'' | '\n' | '\r'))
+        {
             return None;
         }
         if let Some(rest) = profile.and_then(|p| {
@@ -220,7 +227,11 @@ pub fn allow_command(folder: &Path, profile: Option<&Path>) -> Option<String> {
     match worktree_of(folder) {
         Some((tree, project)) => {
             let parent = parent_for(&project, &tree.parent()?.to_string_lossy()).ok()?;
-            Some(format!("spine --allow {} --worktrees {}", quote(&project)?, quote(&parent)?))
+            Some(format!(
+                "spine --allow {} --worktrees {}",
+                quote(&project)?,
+                quote(&parent)?
+            ))
         }
         None => Some(format!("spine --allow {}", quote(folder)?)),
     }
@@ -261,11 +272,21 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&trees).unwrap();
         let ok = |args: &[&str], dir: &Path| {
-            Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args)
-                .creation_flags(NO_WINDOW).output().is_ok_and(|o| o.status.success())
+            Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .creation_flags(NO_WINDOW)
+                .output()
+                .is_ok_and(|o| o.status.success())
         };
-        if !(ok(&["init", "-q"], &project) && ok(&["commit", "-q", "--allow-empty", "-m", "x"], &project)
-            && ok(&["worktree", "add", "-q", trees.join("wt").to_str().unwrap()], &project))
+        if !(ok(&["init", "-q"], &project)
+            && ok(&["commit", "-q", "--allow-empty", "-m", "x"], &project)
+            && ok(
+                &["worktree", "add", "-q", trees.join("wt").to_str().unwrap()],
+                &project,
+            ))
         {
             return; // no git here: nothing to test
         }
@@ -274,12 +295,20 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         let said = allow_command(&inside, None).unwrap();
         let (p, t) = (real(&project).unwrap(), real(&trees).unwrap());
-        assert_eq!(said, format!("spine --allow \"{}\" --worktrees \"{}\"", p.display(), t.display()));
+        assert_eq!(
+            said,
+            format!(
+                "spine --allow \"{}\" --worktrees \"{}\"",
+                p.display(),
+                t.display()
+            )
+        );
         // a plain folder is allowed as it is, and a profile path is spelled with the variable
         let profile = real(&base).unwrap();
         assert_eq!(
             allow_command(&p, Some(&profile)).unwrap_or_default(),
-            format!("spine --allow \"{}\"", p.display()).replace(&profile.display().to_string(), "$env:USERPROFILE")
+            format!("spine --allow \"{}\"", p.display())
+                .replace(&profile.display().to_string(), "$env:USERPROFILE")
         );
         let _ = std::fs::remove_dir_all(&base);
     }
