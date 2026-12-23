@@ -30,6 +30,8 @@ python tools/update_script_test.py
 step "update script"
 python tools/harness_test.py target/release/spine.exe
 step "harness fixes"
+python tools/guard_test.py target/release/spine.exe
+step "restart guard"
 python tools/headers_test.py target/release/spine.exe
 step "page headers"
 python tools/theme_test.py target/release/spine.exe
