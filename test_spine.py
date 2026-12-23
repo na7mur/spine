@@ -1,6 +1,8 @@
 # Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
 # Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 """The wrapper's own rules, with no monitor running."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -683,6 +685,120 @@ class StopGently(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("[check] exit", log)
         self.assertLess(took, 10)
+
+
+def process_alive(pid: int) -> bool:
+    import ctypes
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    code = ctypes.c_ulong()
+    ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(handle)
+    return code.value == 259                                               # STILL_ACTIVE
+
+
+class Containment(unittest.TestCase):
+    """A managed run's helpers live in its job from the first instant and end with the run (0.9.2)."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp())
+        self.sleeper = "import time; time.sleep(120)"
+        self.started = []
+
+    def tearDown(self):
+        import subprocess
+        for pid in self.started:
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+
+    def managed(self, script, extra_env=None):
+        import subprocess
+        (self.work / "job.py").write_text(script, "utf-8")
+        env = dict(os.environ, SPINE_DATA=str(self.work / "data"), SPINE_RUN_ID="0123456789abcdef", SPINE_NO_START="1",
+                   **(extra_env or {}))
+        done = subprocess.run([sys.executable, str(Path(__file__).with_name("check.py")), "run", "--in", str(self.work), "--",
+                               sys.executable, "job.py", str(self.work)], env=env, cwd=self.work, capture_output=True,
+                              text=True, timeout=60, creationflags=0x00000200)
+        pids = [int(p.read_text()) for p in sorted(self.work.glob("helper*.pid"))]
+        self.started += pids
+        return done, pids
+
+    def test_a_helper_started_in_the_first_instant_and_a_start_b_helper_end_with_the_run(self):
+        script = (
+            "import subprocess, sys, pathlib\n"
+            "work = pathlib.Path(sys.argv[1])\n"
+            "def helper(name, args, **kw):\n"
+            "    p = subprocess.Popen(args, **kw)\n"
+            "    (work / (name + '.pid')).write_text(str(p.pid))\n"
+            f"helper('helper1', [sys.executable, '-c', {self.sleeper!r}])\n"          # the fast helper
+            f"helper('helper2', 'start /b \"\" \"' + sys.executable + '\" -c \"{self.sleeper}\"', shell=True)\n"
+            "print('main done')\n")
+        # An unrelated process, started here, outside any run.
+        import subprocess
+        unrelated = subprocess.Popen([sys.executable, "-c", self.sleeper])
+        self.started.append(unrelated.pid)
+        done, pids = self.managed(script)
+        self.assertIn("exit 0", done.stdout + done.stderr)
+        self.assertEqual(len(pids), 2, done.stdout)
+        time.sleep(1)
+        for pid in pids:
+            self.assertFalse(process_alive(pid), f"helper {pid} outlived its run")
+        self.assertTrue(process_alive(unrelated.pid), "a process Spine did not start must never be ended")
+
+    def test_when_the_container_cannot_be_made_the_command_never_runs(self):
+        os.environ["SPINE_RUN_ID"] = "0123456789abcdef"
+        check.DATA = Path(tempfile.mkdtemp())
+        real = check.Job
+        def broken():
+            raise OSError("no job for you")
+        check.Job = broken
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = check.run_watched(str(self.work), [sys.executable, "-c", f"open(r'{self.work / 'ran'}', 'w')"], "x")
+        finally:
+            check.Job = real
+            os.environ.pop("SPINE_RUN_ID", None)
+        self.assertEqual(code, 1)
+        self.assertFalse((self.work / "ran").exists(), "the command ran without its container")
+        self.assertIn("Could not start", out.getvalue())
+
+    def test_the_command_does_not_run_until_it_is_in_its_container_and_that_was_checked(self):
+        os.environ["SPINE_RUN_ID"] = "0123456789abcdef"
+        check.DATA = Path(tempfile.mkdtemp())
+        real, order = check.Job.hold, []
+
+        def slow_hold(job, child):
+            real(job, child)
+            order.append(("held", time.time()))
+            time.sleep(1.5)                          # a command that ran at once would have written its file by now
+
+        check.Job.hold = slow_hold
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = check.run_watched(str(self.work), [sys.executable, "-c",
+                                         f"import time; open(r'{self.work / 'ran'}', 'w').write(str(time.time()))"], "x")
+        finally:
+            check.Job.hold = real
+            os.environ.pop("SPINE_RUN_ID", None)
+        self.assertEqual(code, 0)
+        ran = float((self.work / "ran").read_text())
+        self.assertGreater(ran, order[0][1] + 1.4, "the command ran before it was held and let go")
+
+    def test_a_run_that_is_not_managed_leaves_its_helpers_alone(self):
+        import subprocess
+        (self.work / "job.py").write_text(
+            "import subprocess, sys, pathlib\n"
+            f"p = subprocess.Popen([sys.executable, '-c', {self.sleeper!r}], creationflags=0x08000000)\n"
+            "pathlib.Path(sys.argv[1], 'helper1.pid').write_text(str(p.pid))\n", "utf-8")
+        env = dict(os.environ, SPINE_DATA=str(self.work / "data"), SPINE_NO_START="1")
+        env.pop("SPINE_RUN_ID", None)
+        subprocess.run([sys.executable, str(Path(__file__).with_name("check.py")), "run", "--in", str(self.work), "--",
+                        sys.executable, "job.py", str(self.work)], env=env, cwd=self.work, capture_output=True, timeout=60)
+        pid = int((self.work / "helper1.pid").read_text())
+        self.started.append(pid)
+        time.sleep(1)
+        self.assertTrue(process_alive(pid), "only runs Spine started are contained")
 
 
 class Versions(unittest.TestCase):
