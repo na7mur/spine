@@ -595,10 +595,13 @@ impl Control {
                 };
             }
         }
-        // Without a request id, only the same thing still running is not a second run.
+        // Without a request id, only the same thing still running is not a second run.  With one that is new, the caller
+        // meant it: a run that has just ended may still have its wrapper finishing up, which is no reason to give it back.
         let same = |s: &&Started| !s.cancelled && alive(s, now) && s.key == key;
-        if let Some(found) = self.table.iter().find(same) {
-            return Reserved::Existing(found.id.clone());
+        if request.is_empty() {
+            if let Some(found) = self.table.iter().find(same) {
+                return Reserved::Existing(found.id.clone());
+            }
         }
         self.recent.retain(|t| now - t < 60.0);
         if self.live(now).len() >= MOST_LIVE {
