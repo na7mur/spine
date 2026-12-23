@@ -31,10 +31,12 @@ const REMEMBER_REQUEST: f64 = 3600.0;
 // ---- who may start what ------------------------------------------------------------------------------------------
 
 /// One allowed folder.  `any_command`: a raw command may run there, not only the project's trusted profiles.
+/// `worktrees`: one parent folder whose git worktrees of this project may run its named profiles (never raw commands).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Allowed {
     pub root: PathBuf,
     pub any_command: bool,
+    pub worktrees: Option<PathBuf>,
 }
 
 pub fn read_allowed(data: &Path) -> Vec<Allowed> {
@@ -46,16 +48,18 @@ pub fn read_allowed(data: &Path) -> Vec<Allowed> {
         .into_iter()
         .flatten()
         .filter_map(|entry| match entry {
-            Value::String(path) => Some((path.as_str(), false)),
+            Value::String(path) => Some((path.as_str(), false, None)),
             Value::Object(_) => Some((
                 entry["path"].as_str()?,
                 entry["any_command"].as_bool().unwrap_or(false),
+                entry["worktrees"].as_str().filter(|w| !w.is_empty()),
             )),
             _ => None,
         })
-        .map(|(path, any_command)| Allowed {
+        .map(|(path, any_command, worktrees)| Allowed {
             root: PathBuf::from(path),
             any_command,
+            worktrees: worktrees.map(PathBuf::from),
         })
         .collect()
 }
@@ -116,6 +120,63 @@ pub fn authorize(allowed: &[Allowed], folder: &Path, raw: bool) -> Result<(), &'
     } else {
         "folder_not_allowed"
     })
+}
+
+/// What a start was allowed as: the project's own folder, or a worktree of `project` in its approved work folder.
+#[derive(Debug, PartialEq)]
+pub struct Access {
+    pub project: Option<PathBuf>,
+}
+
+/// `authorize`, and failing that the one-time approval of a work folder.  Inside a work folder only a folder git itself
+/// lists as a worktree of the project counts, and only named profiles ever run: `raw` is refused whatever the project was
+/// allowed.  The refusal says which of the cases it was, so the answer can name the one approval that would fix it.
+pub fn authorize_run(
+    allowed: &[Allowed],
+    folder: &Path,
+    raw: bool,
+) -> Result<Access, &'static str> {
+    let plain = authorize(allowed, folder, raw);
+    if plain.is_ok() {
+        return Ok(Access { project: None });
+    }
+    let mut refusal = plain.unwrap_err();
+    for entry in allowed {
+        let (Some(parent), Ok(root)) = (
+            entry.worktrees.as_ref(),
+            canonical_folder(&entry.root.to_string_lossy()),
+        ) else {
+            continue;
+        };
+        let Ok(parent) = canonical_folder(&parent.to_string_lossy()) else {
+            continue;
+        };
+        if !under(&parent, folder) {
+            continue;
+        }
+        if raw {
+            refusal = "raw_command_not_allowed";
+            continue;
+        }
+        match crate::worktrees::verify(&root, &parent, folder) {
+            Ok(_) => {
+                return Ok(Access {
+                    project: Some(root),
+                })
+            }
+            Err(_) => refusal = "worktree_not_verified",
+        }
+    }
+    // Not inside any approved work folder, but a worktree of an allowed project: approving its parent would fix it.
+    if refusal == "folder_not_allowed"
+        && allowed.iter().any(|e| {
+            canonical_folder(&e.root.to_string_lossy())
+                .is_ok_and(|root| crate::worktrees::belongs_to(&root, folder))
+        })
+    {
+        refusal = "worktree_not_approved";
+    }
+    Err(refusal)
 }
 
 /// A profile is a name the project's `.spine.json` gives to a command.
@@ -253,29 +314,78 @@ pub fn forget_access(data: &Path) -> Result<(), String> {
 }
 
 /// `spine --allow FOLDER [--any-command]`.
-pub fn allow(data: &Path, folder: &str, any_command: bool) -> Result<String, String> {
+pub fn allow(
+    data: &Path,
+    folder: &str,
+    any_command: bool,
+    worktrees: Option<&str>,
+) -> Result<String, String> {
     let real =
         canonical_folder(folder).map_err(|e| format!("Not an existing local folder ({e})."))?;
     let shown = real.to_string_lossy().into_owned();
+    // A work folder is only for a project that is a repository of its own, and has to be a place of its own.
+    let parent = match worktrees {
+        Some(raw) => {
+            if !real.join(".git").is_dir() {
+                return Err("--worktrees needs the folder of a git repository (the one with its own .git folder).".into());
+            }
+            Some(
+                crate::worktrees::parent_for(&real, raw)?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+        None => None,
+    };
     edit_config(data, |list| {
         list.retain(|e| {
             let path = e.as_str().or_else(|| e["path"].as_str()).unwrap_or("");
             !path.eq_ignore_ascii_case(&shown)
         });
-        list.push(if any_command {
-            json!({"path": shown, "any_command": true})
-        } else {
-            json!({"path": shown})
-        });
+        let mut entry = json!({"path": shown});
+        if any_command {
+            entry["any_command"] = json!(true);
+        }
+        if let Some(parent) = &parent {
+            entry["worktrees"] = json!(parent);
+        }
+        list.push(entry);
     })?;
     Ok(format!(
-        "Allowed {shown} ({}).",
+        "Allowed {shown} ({}){}.",
         if any_command {
             "any command"
         } else {
             "profiles from .spine.json only"
-        }
+        },
+        parent.map_or(String::new(), |p| format!(
+            ". Its git worktrees inside {p} run profiles only, and need no further approval"
+        ))
     ))
+}
+
+/// `spine --trust FOLDER`: says yes to this very version of the folder's `.spine.json` (it asks again after any change).
+/// The saving is done by Spine's check script, the one place that knows how trust is kept.
+pub fn trust(data: &Path, folder: &str) -> Result<String, String> {
+    let real =
+        canonical_folder(folder).map_err(|e| format!("Not an existing local folder ({e})."))?;
+    let python = find_python().ok_or("Python 3.10 or newer is needed to trust a rule file.")?;
+    let check = find_check().ok_or("Spine's check script was not found next to the program.")?;
+    let done = Command::new(python)
+        .arg(check)
+        .args(["trust", "--in"])
+        .arg(&real)
+        .env("SPINE_DATA", data)
+        .creation_flags(NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
+    if done.status.success() {
+        Ok(said)
+    } else {
+        Err(format!("Could not trust it: {said}"))
+    }
 }
 
 /// `spine --disallow FOLDER`.
@@ -307,13 +417,17 @@ pub fn list_allowed(data: &Path) -> String {
     all.iter()
         .map(|a| {
             format!(
-                "{}  ({})",
+                "{}  ({}{})",
                 a.root.display(),
                 if a.any_command {
                     "any command"
                 } else {
                     "profiles only"
-                }
+                },
+                a.worktrees.as_ref().map_or(String::new(), |w| format!(
+                    "; worktrees inside {} run profiles only",
+                    w.display()
+                ))
             )
         })
         .collect::<Vec<_>>()
@@ -741,9 +855,10 @@ pub fn start_run(shared: &Shared, port: u16, p: &HashMap<String, String>) -> Val
     if profile.is_some_and(|n| !valid_profile(n)) {
         return refuse("bad_profile");
     }
-    if let Err(why) = authorize(&read_allowed(&data), &folder, argv.is_some()) {
-        return refuse(why);
-    }
+    let access = match authorize_run(&read_allowed(&data), &folder, argv.is_some()) {
+        Ok(access) => access,
+        Err(why) => return refuse(why),
+    };
     let what = profile.map_or_else(
         || {
             format!(
@@ -793,6 +908,7 @@ pub fn start_run(shared: &Shared, port: u16, p: &HashMap<String, String>) -> Val
         argv: argv.as_deref().unwrap_or(&[]),
         title: &title,
         session: &session,
+        project: access.project.as_deref(),
     });
     match launched {
         Ok(pid) => {
@@ -949,6 +1065,8 @@ pub struct Launch<'a> {
     pub title: &'a str,
     /// The Claude session asking, so the run belongs to its task; none for a run of its own.
     pub session: &'a str,
+    /// Set when the folder is a worktree of an approved project: the project whose trusted rules it may run.
+    pub project: Option<&'a Path>,
 }
 
 /// Runs `check.py start`, which checks the profile is trusted, starts the real run apart from this process and says
@@ -965,6 +1083,9 @@ pub fn launch(l: &Launch) -> Result<u32, String> {
         .args(["--id", l.id]);
     if !l.title.is_empty() {
         command.args(["--title", l.title]);
+    }
+    if let Some(project) = l.project {
+        command.arg("--project").arg(project);
     }
     match l.profile {
         Some(name) => command.args(["--profile", name]),
@@ -1091,10 +1212,12 @@ mod tests {
             Allowed {
                 root: ok.clone(),
                 any_command: false,
+                worktrees: None,
             },
             Allowed {
                 root: plain.clone(),
                 any_command: true,
+                worktrees: None,
             },
         ];
         let canon = |p: &Path| canonical_folder(&p.to_string_lossy()).unwrap();
@@ -1155,6 +1278,7 @@ mod tests {
         let list = vec![Allowed {
             root: inside.clone(),
             any_command: false,
+            worktrees: None,
         }];
         let through = canonical_folder(&link.to_string_lossy()).unwrap();
         assert_eq!(authorize(&list, &through, false), Err("folder_not_allowed"));
@@ -1167,6 +1291,134 @@ mod tests {
     }
 
     #[test]
+    fn a_work_folder_is_approved_once_for_a_project_and_never_covers_raw_commands() {
+        let base = temp("worktrees");
+        let (project, parent, away) = (base.join("proj"), base.join("trees"), base.join("away"));
+        for d in [&project, &parent, &away] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let git = |dir: &Path, args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .creation_flags(NO_WINDOW)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        assert!(git(&project, &["init", "-q"]));
+        std::fs::write(project.join("a.txt"), "x").unwrap();
+        assert!(git(&project, &["add", "-A"]));
+        assert!(git(&project, &["commit", "-qm", "x"]));
+        let (inside, outside) = (parent.join("wt1"), away.join("wt2"));
+        assert!(git(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "b1",
+                &inside.to_string_lossy()
+            ]
+        ));
+        assert!(git(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "b2",
+                &outside.to_string_lossy()
+            ]
+        ));
+        // The approval is made from the command line, like the person does it, and read back.
+        let data = temp("worktrees-data");
+        let said = allow(
+            &data,
+            &project.to_string_lossy(),
+            true,
+            Some(&parent.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(said.contains("profiles only"), "{said}");
+        assert!(list_allowed(&data).contains("worktrees inside"));
+        assert!(
+            allow(
+                &data,
+                &project.to_string_lossy(),
+                false,
+                Some(&base.to_string_lossy())
+            )
+            .is_err(),
+            "a folder that holds the project is no work folder"
+        );
+        assert!(
+            allow(
+                &data,
+                &away.to_string_lossy(),
+                false,
+                Some(&parent.to_string_lossy())
+            )
+            .is_err(),
+            "only a git repository gets one"
+        );
+        let list = read_allowed(&data);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].any_command && list[0].worktrees.is_some());
+        let canon = |p: &Path| canonical_folder(&p.to_string_lossy()).unwrap();
+        // The project itself, as before; a new worktree inside the work folder, profiles only.
+        assert_eq!(
+            authorize_run(&list, &canon(&project), true)
+                .unwrap()
+                .project,
+            None
+        );
+        let got = authorize_run(&list, &canon(&inside), false).unwrap();
+        assert_eq!(got.project, Some(canon(&project)));
+        assert_eq!(
+            authorize_run(&list, &canon(&inside), true),
+            Err("raw_command_not_allowed"),
+            "any-command is never inherited, though the project has it"
+        );
+        // A registered worktree elsewhere: approving its parent would fix it.  Anything else is simply not allowed.
+        assert_eq!(
+            authorize_run(&list, &canon(&outside), false),
+            Err("worktree_not_approved")
+        );
+        assert_eq!(
+            authorize_run(&list, &canon(&away), false),
+            Err("folder_not_allowed")
+        );
+        // Inside the work folder but not a worktree of the project.
+        std::fs::create_dir_all(parent.join("plain")).unwrap();
+        assert_eq!(
+            authorize_run(&list, &canon(&parent.join("plain")), false),
+            Err("worktree_not_verified")
+        );
+        // Without the approval a worktree is not allowed, and approving the project alone does not cover it.
+        let bare = vec![Allowed {
+            root: project.clone(),
+            any_command: false,
+            worktrees: None,
+        }];
+        assert_eq!(
+            authorize_run(&bare, &canon(&inside), false),
+            Err("worktree_not_approved")
+        );
+        // Taking the project off the list takes the work folder with it.
+        disallow(&data, &project.to_string_lossy()).unwrap();
+        assert_eq!(
+            authorize_run(&read_allowed(&data), &canon(&inside), false),
+            Err("folder_not_allowed")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn the_list_is_edited_by_command_line_and_keeps_other_settings() {
         let data = temp("config");
         let folder = temp("config-folder");
@@ -1175,8 +1427,8 @@ mod tests {
             r#"{"port": 8770, "hide_words": ["x"]}"#,
         )
         .unwrap();
-        allow(&data, &folder.to_string_lossy(), false).unwrap();
-        allow(&data, &folder.to_string_lossy(), true).unwrap(); // again: replaces, no duplicate
+        allow(&data, &folder.to_string_lossy(), false, None).unwrap();
+        allow(&data, &folder.to_string_lossy(), true, None).unwrap(); // again: replaces, no duplicate
         let all = read_allowed(&data);
         assert_eq!(all.len(), 1);
         assert!(all[0].any_command);
@@ -1194,7 +1446,7 @@ mod tests {
             .contains("not on the list"));
         // A broken config is never overwritten.
         std::fs::write(data.join("config.json"), "{not json").unwrap();
-        assert!(allow(&data, &folder.to_string_lossy(), false).is_err());
+        assert!(allow(&data, &folder.to_string_lossy(), false, None).is_err());
         assert_eq!(
             std::fs::read_to_string(data.join("config.json")).unwrap(),
             "{not json"
@@ -1461,7 +1713,7 @@ mod tests {
             .flat_map(u16::to_le_bytes)
             .collect();
         std::fs::write(data.join("config.json"), &text).unwrap();
-        assert!(allow(&data, &folder.to_string_lossy(), false).is_err());
+        assert!(allow(&data, &folder.to_string_lossy(), false, None).is_err());
         assert_eq!(
             std::fs::read(data.join("config.json")).unwrap(),
             text,
@@ -1469,7 +1721,7 @@ mod tests {
         );
         // A good one is kept as config.json.bak before the first change.
         std::fs::write(data.join("config.json"), r#"{"port": 8770}"#).unwrap();
-        allow(&data, &folder.to_string_lossy(), false).unwrap();
+        allow(&data, &folder.to_string_lossy(), false, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(data.join("config.json.bak")).unwrap(),
             r#"{"port": 8770}"#

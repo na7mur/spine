@@ -276,6 +276,74 @@ def main():
     ended, _ = c.parse(got["result"]) if got else ({}, False)
     check(ended.get("state") == "cancelled" and time.time() - began < 25, f"the wait itself ended when the run did ({ended.get('state')})")
 
+    # ---- a work folder, approved once for the project --------------------------------------------------------------------------
+    repo, trees, away = work / "wt-proj", work / "wt-trees", work / "wt-away"
+    for d in (repo, trees, away):
+        d.mkdir()
+
+    def git(*args, folder=repo):
+        return subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                              capture_output=True, text=True)
+
+    git("init", "-q")
+    git("config", "core.autocrlf", "true")                    # a worktree may get the same file with CRLF line ends
+    (repo / ".spine.json").write_text(json.dumps({"full": py("print('from a worktree')"), "commands": {"lint": py("print('lint')")}}) + "\n", "utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "x")
+    check("Allowed" in cli("--allow", str(repo), "--any-command", "--worktrees", str(trees)), "the person approves the project and its work folder once")
+    check(str(trees) in cli("--allowed"), "--allowed lists the work folder")
+    python_check("trust", "--in", str(repo))
+
+    def start_in(folder, **kw):
+        return c.call("run_start", folder=str(folder), profile=kw.pop("profile", "full"), window=False, **kw)
+
+    git("worktree", "add", "-q", "-b", "a", str(trees / "a"))
+    said, err = start_in(trees / "a")
+    check(not err and said["ok"], f"a new worktree inside the work folder runs, with no further question ({said})")
+    done, _ = c.call("run_wait", run=said["run"], seconds=60, until="end")
+    check(done["state"] == "passed", f"and passes ({done.get('state')})")
+    git("worktree", "add", "-q", "-b", "b", str(trees / "b"))
+    said, err = start_in(trees / "b")
+    check(not err and said["ok"], "and so does the next one")
+    c.call("run_wait", run=said["run"], seconds=60, until="end")
+    said, err = c.call("run_start", folder=str(trees / "a"), command=[sys.executable, "-c", "print(1)"], window=False)
+    check(err and said["error"] == "raw_command_not_allowed", "a raw command never runs in a worktree, though the project allows it")
+    said, err = c.call("run_start", folder=str(repo), command=[sys.executable, "-c", "print(1)"], window=False)
+    check(not err and said["ok"], "while in the project folder itself it still does")
+    c.call("run_wait", run=said["run"], seconds=60, until="end")
+    git("worktree", "add", "-q", "-b", "c", str(away / "c"))
+    said, err = start_in(away / "c")
+    check(err and said["error"] == "worktree_not_approved" and "--worktrees" in said["hint"], "a worktree outside the work folder is refused, and the answer names the approval that would fix it")
+    check(str(away) not in json.dumps(said) and str(repo) not in json.dumps(said), "the refusal does not echo any path")
+    said, err = start_in(trees / "a" / ".." / ".." / "wt-away" / "c")
+    check(err and said["error"] == "worktree_not_approved", "a path with .. does not climb out of the work folder")
+    link = trees / "sneaky"
+    subprocess.run(["cmd", "/C", "mklink", "/J", str(link), str(away / "c")], capture_output=True)
+    said, err = start_in(link)
+    check(err and said["error"] in ("worktree_not_approved", "worktree_not_verified"), f"a junction inside the work folder that leads out is refused ({said.get('error')})")
+    subprocess.run(["cmd", "/C", "rmdir", str(link)], capture_output=True)
+    plain_dir = trees / "plain"
+    plain_dir.mkdir()
+    (plain_dir / ".spine.json").write_text((repo / ".spine.json").read_text("utf-8"), "utf-8")
+    said, err = start_in(plain_dir)
+    check(err and said["error"] == "worktree_not_verified", "a plain folder in the work folder is not a worktree")
+    git("worktree", "remove", "--force", str(trees / "b"))
+    (trees / "b").mkdir()
+    (trees / "b" / ".spine.json").write_text((repo / ".spine.json").read_text("utf-8"), "utf-8")
+    said, err = start_in(trees / "b")
+    check(err and said["error"] == "worktree_not_verified", "a worktree replaced by another folder is refused")
+    (trees / "a" / ".spine.json").write_text(json.dumps({"full": py("print('changed')"), "commands": {"lint": py("print('changed')")}}) + "\n", "utf-8")
+    said, err = start_in(trees / "a", profile="lint")
+    check(err and said["error"] == "untrusted_profile" and "spine --trust" in said["hint"], "a changed .spine.json needs fresh approval, and the answer says how")
+    said, err = c.call("run_start", folder=str(trees / "a"), profile="nope", window=False)
+    check(err, "an unknown name is still refused there")
+    check("Trusted" in cli("--trust", str(trees / "a")), "spine --trust says yes to this version of the file")
+    said, err = start_in(trees / "a", profile="lint")
+    check(not err and said["ok"], f"and then it runs ({said})")
+    cli("--disallow", str(repo))
+    said, err = start_in(trees / "a")
+    check(err and said["error"] == "folder_not_allowed", "taking the project off the list takes its work folder with it")
+
     c.call("service", action="stop", force=True)
     time.sleep(1.0)
     check(not up(), "everything ends with Spine stopped")

@@ -115,9 +115,11 @@ fn query(pairs: &[(&str, String)]) -> String {
 /// What to tell Claude to do about a refusal, in words that leave no path or file name for the scrubber to eat.
 fn hint(code: &str) -> Option<&'static str> {
     Some(match code {
-        "folder_not_allowed" => "That folder is not allowed. Only the user can allow it, by running spine with the allow option and the folder.",
-        "raw_command_not_allowed" => "Only a named profile may run in that folder. Use profile, or the user allows any command there with the any-command option.",
-        "untrusted_profile" => "The project's rule file is not trusted yet. The user must trust it once with the trust command of Spine's check script.",
+        "folder_not_allowed" => "That folder is not allowed. Only the user can allow it: spine --allow \"<project folder>\" (add --worktrees \"<folder that holds its git worktrees>\" to cover those too).",
+        "worktree_not_approved" => "That folder is a git worktree of an allowed project, but the folder it sits in is not approved. Only the user can approve it, once for the project: spine --allow \"<project folder>\" --worktrees \"<folder that holds the worktrees>\". Nothing else is needed for later worktrees there.",
+        "worktree_not_verified" => "That folder is inside an approved worktree folder, but git does not list it as a worktree of the approved project, or its links do not point back, or a link or junction is in the way. There is nothing to approve: create it with git worktree add inside the approved folder.",
+        "raw_command_not_allowed" => "Only a named profile may run there (in a git worktree, never a raw command). Use profile, or in the project folder itself the user allows any command with: spine --allow \"<project folder>\" --any-command",
+        "untrusted_profile" => "The project's rule file is not trusted yet, or in a git worktree it differs from the trusted one. The user trusts this version once with: spine --trust \"<project or worktree folder>\"",
         "no_such_profile" => "The project's rule file has no such name. Names are the keys under commands, or full.",
         "bad_rules_file" => "The project's rule file is not valid JSON.",
         "python_not_found" => "Starting a run needs Python 3.10 or newer on this PC.",

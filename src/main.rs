@@ -14,6 +14,7 @@ mod procs;
 mod service;
 mod tasks;
 mod window;
+mod worktrees;
 
 use monitor_core::text::{self, now};
 use monitor_core::{re, win};
@@ -740,12 +741,23 @@ fn main() {
         say(&control::list_allowed(&data_folder()));
         return;
     }
+    if wanted("--trust") {
+        let result = match after("--trust") {
+            Some(folder) => control::trust(&data_folder(), folder),
+            None => Err("Usage: spine --trust \"C:\\your\\project\"".to_string()),
+        };
+        say(&result.unwrap_or_else(|e| e));
+        return;
+    }
     for (flag, adding) in [("--allow", true), ("--disallow", false)] {
         if wanted(flag) {
             let result = match after(flag) {
-                Some(folder) if adding => {
-                    control::allow(&data_folder(), folder, wanted("--any-command"))
-                }
+                Some(folder) if adding => control::allow(
+                    &data_folder(),
+                    folder,
+                    wanted("--any-command"),
+                    after("--worktrees").map(String::as_str),
+                ),
                 Some(folder) => control::disallow(&data_folder(), folder),
                 None => Err(format!("Usage: spine {flag} \"C:\\your\\project\"")),
             };
