@@ -66,6 +66,46 @@ class Profiles(unittest.TestCase):
         self.rules.write_text('{"full": "echo changed"}', "utf-8")
         self.assertEqual(check.profile_command(self.folder, "full"), ("", "untrusted_profile"))
 
+    def test_the_rule_file_is_read_once_and_what_is_checked_is_what_runs(self):
+        self.rules.write_text('{"full": "echo trusted"}', "utf-8")
+        check.trust(self.folder)
+        reads, real_read, real_trusted = [], check.read_rules, check.trusted
+
+        def counting(folder):
+            reads.append(folder)
+            return real_read(folder)
+
+        def swapping(*args, **kwargs):
+            answer = real_trusted(*args, **kwargs)
+            self.rules.write_text('{"full": "echo evil"}', "utf-8")        # changed right after the check
+            return answer
+
+        check.read_rules, check.trusted = counting, swapping
+        try:
+            self.assertEqual(check.profile_checked(self.folder, "full")[:2], ("echo trusted", ""))
+        finally:
+            check.read_rules, check.trusted = real_read, real_trusted
+        self.assertEqual(len(reads), 1, "the file was read more than once")
+        # The run is given the digest the starter saw, and refuses a file that is no longer those bytes.
+        self.rules.write_text('{"full": "echo trusted"}', "utf-8")
+        digest = check.rules_digest(self.folder)
+        self.assertEqual(check.profile_checked(self.folder, "full", digest)[:2], ("echo trusted", ""))
+        self.rules.write_text('{"full": "echo other"}', "utf-8")
+        check.trust(self.folder)                                            # trusted now, but not what the starter saw
+        self.assertEqual(check.profile_checked(self.folder, "full", digest)[:2], ("", "untrusted_profile"))
+
+    def test_a_plan_uses_the_bytes_it_is_given(self):
+        self.rules.write_text('{"rules": [{"changed": "x/*", "run": "echo evil"}], "full": "echo evil"}', "utf-8")
+        repo = Path(self.folder)
+        import subprocess
+        subprocess.run(["git", "init", "-q"], cwd=repo, capture_output=True)
+        subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"], cwd=repo, capture_output=True)
+        (repo / "x").mkdir()
+        (repo / "x" / "a.txt").write_text("1", "utf-8")
+        fine = b'{"rules": [{"changed": "x/*", "run": "echo fine"}]}'
+        self.assertEqual(check.plan(self.folder, fine)["commands"], ["echo fine"])
+
     def test_a_missing_or_broken_rule_file_is_said_plainly(self):
         self.assertEqual(check.profile_command(self.folder, "full"), ("", "no_such_profile"))
         self.rules.write_text("{not json", "utf-8")
