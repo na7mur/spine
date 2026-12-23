@@ -145,6 +145,29 @@ pub fn authorize_run(
 ) -> Result<Access, &'static str> {
     let plain = authorize(allowed, folder, raw);
     if plain.is_ok() {
+        // A worktree kept inside its project's own folder (say `.claude\worktrees`) is under the project too, but it is
+        // still a worktree: its rule file counts when it is the one trusted for the project.  Raw commands are left as
+        // they were.
+        if !raw {
+            for entry in allowed {
+                let (Some(parent), Ok(root)) = (
+                    entry.worktrees.as_ref(),
+                    canonical_folder(&entry.root.to_string_lossy()),
+                ) else {
+                    continue;
+                };
+                let Ok(parent) = canonical_folder(&parent.to_string_lossy()) else {
+                    continue;
+                };
+                if under(&parent, folder)
+                    && crate::worktrees::verify(&root, &parent, folder).is_ok()
+                {
+                    return Ok(Access {
+                        project: Some(root),
+                    });
+                }
+            }
+        }
         return Ok(Access { project: None });
     }
     let mut refusal = plain.unwrap_err();
@@ -1343,6 +1366,65 @@ mod tests {
             .arg(&link)
             .creation_flags(NO_WINDOW)
             .status();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_worktree_kept_inside_its_project_still_runs_the_projects_trusted_rules() {
+        // Realm keeps its worktrees in `.claude\worktrees` inside the project, so the project's folder covers them too.
+        // They must still count as worktrees, or the project's trust never reaches them.
+        let base = temp("nested-worktrees");
+        let (project, parent) = (base.join("proj"), base.join("proj").join("trees"));
+        std::fs::create_dir_all(&parent).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .creation_flags(NO_WINDOW)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        assert!(git(&project, &["init", "-q"]));
+        std::fs::write(project.join("a.txt"), "x").unwrap();
+        assert!(git(&project, &["add", "-A"]));
+        assert!(git(&project, &["commit", "-qm", "x"]));
+        let inside = parent.join("wt1");
+        assert!(git(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "b1",
+                &inside.to_string_lossy()
+            ]
+        ));
+        let data = temp("nested-worktrees-data");
+        allow(
+            &data,
+            &project.to_string_lossy(),
+            false,
+            Some(&parent.to_string_lossy()),
+        )
+        .unwrap();
+        let list = read_allowed(&data);
+        let canon = |p: &Path| canonical_folder(&p.to_string_lossy()).unwrap();
+        assert_eq!(
+            authorize_run(&list, &canon(&inside), false)
+                .unwrap()
+                .project,
+            Some(canon(&project)),
+            "the worktree is named as one, so the project's trust reaches it"
+        );
+        assert_eq!(
+            authorize_run(&list, &canon(&project), false)
+                .unwrap()
+                .project,
+            None
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

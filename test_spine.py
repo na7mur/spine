@@ -166,6 +166,19 @@ class Rules(unittest.TestCase):
         rules.write_text('{"full": "echo two"}', "utf-8")
         self.assertFalse(check.trusted(folder))
 
+    def test_a_worktree_runs_the_projects_trusted_rules_even_when_spine_names_the_project_the_long_way(self):
+        # Spine hands over folders as \\\\?\\C:\\...; the person trusted C:\\... .  Both are the same project.
+        check.DATA = Path(tempfile.mkdtemp())
+        project, tree = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for folder in (project, tree):
+            Path(folder, ".spine.json").write_text('{"full": "echo one"}', "utf-8")
+        check.trust(project)
+        self.assertFalse(check.trusted(tree))
+        self.assertTrue(check.trusted(tree, None, "\\\\?\\" + str(Path(project).resolve())))
+        self.assertTrue(check.trusted("\\\\?\\" + str(Path(tree).resolve()), None, project))
+        Path(tree, ".spine.json").write_text('{"full": "echo two"}', "utf-8")
+        self.assertFalse(check.trusted(tree, None, "\\\\?\\" + str(Path(project).resolve())))
+
     def test_tail_reads_only_the_end(self):
         path = Path(tempfile.mkdtemp(), "big.log")
         with open(path, "wb") as f:
