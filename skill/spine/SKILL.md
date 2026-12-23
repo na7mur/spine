@@ -30,9 +30,12 @@ get one short answer instead of a log.
    refuse (`busy`) while runs are going unless `force` is true: do not force it without the user's say-so.
 5. `run_start` is not safe to repeat blindly. Give each deliberate start a new `request_id`. If a reply is lost, send the same `request_id` with the same request: that returns the original run (`already: true`) for an hour, even after it ended. The same id with a different request is refused (`request_id_reused`). Without a `request_id`, a repeat after the run ended starts it again, so look at `tasks` first.
 
-If `run_start` answers `folder_not_allowed`, `raw_command_not_allowed` or `untrusted_profile`, stop and tell the user
-what the `hint` says: only they can allow a folder (`spine --allow "<folder>"`, add `--any-command` for raw commands)
-or trust the rule file. You cannot and must not work around it. `update_needed` means Spine itself needs updating.
+If `run_start` answers `folder_not_allowed`, `worktree_not_approved`, `worktree_not_verified`, `raw_command_not_allowed` or
+`untrusted_profile`, stop and tell the user what the `hint` says: only they can allow a folder (`spine --allow "<folder>"`,
+add `--any-command` for raw commands, or `--worktrees "<folder of its git worktrees>"` once per project so new worktrees
+need no further approval; a worktree never runs raw commands) or trust the rule file (`spine --trust "<folder>"`).
+You cannot and must not work around it. `update_needed` means Spine itself needs updating; `connector_old` means Claude
+must be restarted to load the new connector (reading and stopping keep working meanwhile).
 
 ## Start a run so it is watched
 

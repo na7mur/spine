@@ -56,7 +56,21 @@ off until *you* allow a folder, once, from a command line:
 
 Claude can then start only the named commands in that project's trusted `.spine.json` (`full`, or the keys under
 `commands`). To let it run any command in a folder, add `--any-command`. `--disallow` removes a folder and `--allowed`
-lists them. Claude cannot change this list: only you can, here. At most three runs go at once. Spine itself never
+lists them. `spine --trust "C:\code\my-project"` says yes to the current `.spine.json` (again after any change).
+
+**Git worktrees, approved once per project (0.9.2).** If you keep a project's worktrees in one folder, approve that folder
+once, instead of every new worktree:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Spine\spine.exe" --allow "C:\code\my-project" --worktrees "C:\code\my-project-trees"
+```
+
+A folder inside it runs only if git lists it as a worktree of that project, its links point back, and nothing in the way
+is a link or junction. Only named commands run there (never raw ones, even if the project has `--any-command`), and only
+while the worktree's `.spine.json` is the one you trusted for the project. Spine's refusals say which of these it was.
+
+**Retrying.** `run_start` is not safe to repeat blindly. Give each deliberate start a new `request_id`; after a lost answer,
+send the same `request_id` with the same request and Spine returns the original run for an hour. Claude cannot change this list: only you can, here. At most three runs go at once. Spine itself never
 deletes your files; it only trims its own old logs and error files in its own data folder (a command you allow runs as you, so allow only what you trust). Starting or stopping a run needs a key
 kept in your Spine data folder, so only programs on this PC that can read it can do that. When a run Claude started
 ends, anything the command left running ends with it. After you press Stop, Spine stays stopped until Claude calls the
