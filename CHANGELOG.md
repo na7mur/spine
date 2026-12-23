@@ -2,6 +2,20 @@
 
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
+## 0.9.2
+**In short:** Claude can no longer start a command twice by retrying after a lost answer, a run's helpers cannot escape it, a stop is answered while Claude is waiting, git worktrees need one approval per project instead of one each, and Spine comes back by itself after a crash. It also holds the fixes for a connector and a Spine of different versions.
+
+What changed:
+- **A retry no longer runs the command twice.** `run_start` is no longer called safe to repeat. Send the same `request_id` with the same request and you get the original run back, for an hour, even after it ended and after Spine restarted (`already: true`). The same `request_id` with a different request is refused (`request_id_reused`); a new one starts a new run on purpose. The answer says `retry_safe`.
+- **A run's helpers cannot escape it.** The command is started suspended, put in its job object, checked, and only then let go, so even a helper started in the first millisecond is inside. If that fails, the command does not run and the run says why. When a run ends, the helpers it started end with it. Spine never ends a process it did not start, and never ends anything because a session went quiet. Runs you start yourself in a terminal are left alone.
+- **Stop and status are answered while a wait is pending.** The connector now answers several calls at once, so a `run_stop`, `tasks` or `service` call no longer waits behind a 30-second `run_wait`.
+- **`.spine.json` is read once.** What is checked for trust is the file that is used, and a run refuses a file that changed between its start and the check. Trust also remembers the file with plain line ends, because git on Windows may give a worktree the same file with CRLF.
+- **Work folders: one approval per project.** `spine --allow "C:\code\project" --worktrees "C:\code\trees"` approves a dedicated folder for the project's git worktrees, once. A new worktree inside it runs the project's named commands with no further question, but only if git itself lists it as a worktree of that project, its links point back, and no link or junction is in the way. Raw commands never run there, even where the project allows them, and a changed `.spine.json` needs `spine --trust "<folder>"` again. A refusal says which of these it was and which approval would fix it.
+- **The connector and Spine agree on a version.** Spine's health answer lists the versions it speaks; the connector uses the highest both speak. When there is none, reading, waiting and stopping keep working and starting is refused with the one fix (restart Claude, or update Spine). An update with an older connector still running is tested with a pending wait, a stop during a wait, and a skipped release.
+- **Spine restarts itself after a crash.** A small watcher beside the monitor starts it again, even with nothing open. Pressing Stop, an update and an uninstall all leave it alone, it starts only the installed `spine.exe`, and three restarts in ten minutes make it give up and say so in the service log. Ending Spine from Task Manager counts as a crash: use Stop.
+- **A finished log no longer shows as running because another build is open.** Only a build tool that was already going when the log was made can keep it running.
+- **Not changed:** a log Spine did not start, and that has no end marker, still waits while a build tool that was already running when it began is still going. Retries survive a restart, but the full durable store, per-waiter alerts and the job card are 0.10.0.
+
 ## 0.9.1
 **In short:** clicking works everywhere it looks like it should, there is a light/dark switch, and fixes from a harsh check of 0.8.1: your build always runs, other programs cannot lock Spine out, damaged history is kept, and passwords a build printed are hidden on Spine's local page.
 
@@ -20,7 +34,7 @@ What changed:
 - **Updates:** a tag such as `v1.0.0-rc1` no longer stops updating, used installers are removed, a failed check says why in plain words (rate limit, no internet), and a build that starts during the download is respected. Old program copies left by an update are removed.
 - **Uninstall** leaves the settings file alone unless it lists allowed folders, and its question says that Claude's allowed folders are always forgotten.
 - **Smaller fixes:** a plain `error:` line is no longer called a Rust error; a 150 MB log no longer needs hundreds of MB after the run; hundreds of runs in a row no longer pile up files, memory and CPU; vitest, dotnet, maven and go failure lines count when a command exits 0; a hand-edited watch list without a last line break still works.
-- **Not changed, on purpose:** a connected Claude can still follow any local `.log`, `.err` or `.out` file (now written down in SECURITY.md). Reading routes still need no token, because asking for one would break an older window, connector or `check.py` during an update. A guard that restarts Spine after a crash with nothing open is left for a later version: the window, `check.py` and Claude already restart it, and an always-on guard would have to coexist with updates and uninstalling.
+- **Not changed, on purpose:** a connected Claude can still follow any local `.log`, `.err` or `.out` file (now written down in SECURITY.md). Reading routes still need no token, because asking for one would break an older window, connector or `check.py` during an update. A guard that restarts Spine after a crash with nothing open was left for a later version (it is in 0.9.2).
 
 ## 0.9.0
 **In short:** Spine has a new, plainer look in its windows and web page, plus small fixes.

@@ -9,7 +9,9 @@ The built-in connector's reading tools run nothing. Its control tools (0.8.0) ca
 runs, and open and close Spine's windows, and nothing else. Starting a run works only in a folder the person has
 allowed from the command line (`spine.exe --allow`); neither the connector nor the local interface can change that
 list. By default only the named commands of a project's trusted `.spine.json` run; raw commands need a second,
-per-folder opt-in. Every request that starts or stops a run, or names or opens a window, needs a token kept in the user's own data
+per-folder opt-in. A project can also have one approved folder for its git worktrees (`--worktrees`): only a folder git
+itself lists as a worktree of that project, with its links pointing back and no link or junction in the way, counts, only
+named commands run there, and only while its `.spine.json` is the one you trusted. Every request that starts or stops a run, or names or opens a window, needs a token kept in the user's own data
 folder. Every other request (reading, and Spine's own Stop) needs no token but still comes only from this PC, with the
 right host name and no web origin (and a browser must not say the request comes from another site). Anything on this PC
 can read those answers, including a program running as another Windows user; passwords, keys and tokens a build printed are
