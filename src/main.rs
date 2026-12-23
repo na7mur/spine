@@ -350,7 +350,7 @@ fn serve(
         }
         ("GET", "/health") => {
             json!({"ok": true, "app": "spine", "version": env!("CARGO_PKG_VERSION"), "uptime": text::round(now() - started),
-                   "control": control::LEVEL, "runs": shared.try_lock().map(|m| m.control.live(now()).len())})
+                   "control": control::LEVEL, "control_min": control::MIN_LEVEL, "caps": control::CAPS, "runs": shared.try_lock().map(|m| m.control.live(now()).len())})
         }
         ("GET", "/help") => json!({
             "GET /status": "state, step, percent, seconds left, alerts, this run's problems",

@@ -20,6 +20,24 @@ pub const TOOLS: [&str; 7] = [
     "window",
 ];
 const NEED: &str = "0.8.0";
+/// The control versions this connector speaks (see `control::LEVEL`): the monitor says what it speaks in `/health`.
+const SPEAKS_MIN: u64 = 1;
+const SPEAKS_MAX: u64 = 2;
+
+/// The highest version the connector and the monitor both speak.  A monitor too old to say `control_min` speaks exactly
+/// the level it reports.  `Err` carries the code to answer with: the monitor is older than this connector can talk to
+/// (`update_needed`), or newer (`connector_old`).
+fn negotiate(health: &Value) -> Result<u64, &'static str> {
+    let theirs_max = health["control"].as_u64().unwrap_or(0);
+    let theirs_min = health["control_min"].as_u64().unwrap_or(theirs_max);
+    if theirs_max < SPEAKS_MIN {
+        return Err("update_needed");
+    }
+    if theirs_min > SPEAKS_MAX {
+        return Err("connector_old");
+    }
+    Ok(theirs_max.min(SPEAKS_MAX))
+}
 
 /// (name, what it does, [(argument, type, help, allowed words)], required arguments, only reads, ends things)
 type Spec = (
@@ -134,6 +152,8 @@ fn hint(code: &str) -> Option<&'static str> {
         "start_timeout" | "start_failed" | "check_py_not_found" => "The run could not be started. Spine's check script may be missing or Python too old: tell the user.",
         "unknown_run" => "No run of that number is known to Spine.",
         "stopped" => "Spine was stopped on purpose. Call the service tool with action start.",
+        "connector_old" => "Spine was updated and no longer speaks this connector's version. Reading still works. Ask the user to restart Claude so it loads the new connector; starting runs waits until then.",
+        "update_needed" => "Spine is too old for this connector. Reading still works. Ask the user to update Spine; starting runs waits until then.",
         _ => return None,
     })
 }
@@ -171,11 +191,19 @@ impl Mcp {
             Ok(health) => health,
             Err(why) => return self.down_or(why),
         };
-        if health["control"].as_u64().unwrap_or(0) < 1 {
-            let mut out = failed("update_needed");
-            out["need"] = json!(NEED);
-            return out;
-        }
+        // Reading, stopping and waiting keep working whatever the versions: only what would start or change something
+        // is held back when the two share no version.
+        let speaks = match negotiate(&health) {
+            Ok(level) => level,
+            Err(code) if matches!(name, "run_start" | "label" | "window") => {
+                let mut out = failed(code);
+                out["need"] = json!(NEED);
+                out["monitor"] = json!(health["version"]);
+                out["connector"] = json!(env!("CARGO_PKG_VERSION"));
+                return out;
+            }
+            Err(_) => 0,
+        };
         let text = |k: &str| a[k].as_str().unwrap_or("").to_string();
         match name {
             "run_start" => {
@@ -202,7 +230,12 @@ impl Mcp {
                     ),
                 ]);
                 match self.request("POST", &format!("/run/start?{q}"), 20) {
-                    Ok(said) if said["ok"] == true => self.shape(&said),
+                    Ok(said) if said["ok"] == true => {
+                        let mut out = self.shape(&said);
+                        // Only a monitor of level 2 or later gives the original run back for a repeated request id.
+                        out["retry_safe"] = json!(speaks >= 2 && !text("request_id").is_empty());
+                        out
+                    }
                     Ok(said) => failed(said["error"].as_str().unwrap_or("start_failed")),
                     Err(why) => self.down_or(why),
                 }
@@ -253,7 +286,7 @@ impl Mcp {
                 match self.request("GET", "/tasks", 10) {
                     Ok(said) => {
                         json!({"ok": true, "tasks": said["tasks"], "started": said["started"],
-                                       "version": health["version"], "uptime": health["uptime"]})
+                                       "version": health["version"], "uptime": health["uptime"], "speaks": speaks})
                     }
                     Err(why) => self.down_or(why),
                 }
