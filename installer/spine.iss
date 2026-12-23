@@ -112,7 +112,9 @@ Name: "{userstartup}\Spine"; Filename: "{app}\spine.exe"; Parameters: "--backgro
 #ifndef Preview
 Filename: "{app}\spine.exe"; Parameters: "--connect-claude"; Flags: waituntilterminated; StatusMsg: "Connecting Claude..."
 ; Opens Spine after a normal install; updates restart it quietly below.
-Filename: "{app}\spine.exe"; Flags: nowait skipifsilent
+; runasoriginaluser: Inno Setup's RedirectionGuard is inherited by what Setup starts, except what it starts as the original user; Spine
+; started with it cannot run linked programs such as rustup's cargo.
+Filename: "{app}\spine.exe"; Flags: nowait skipifsilent runasoriginaluser
 #endif
 
 [UninstallRun]
@@ -1163,10 +1165,11 @@ begin
   // A normal install opens Spine from [Run]; only a quiet update starts it here.
   if WizardSilent then
   begin
-    Exec(ExpandConstant('{app}\spine.exe'), '--background', '', SW_HIDE, ewNoWait, Code);
+    // As the original user, so Setup's RedirectionGuard is not passed on to the runs Spine starts.
+    ExecAsOriginalUser(ExpandConstant('{app}\spine.exe'), '--background', '', SW_HIDE, ewNoWait, Code);
     // An update that closed the window opens it again.
     if WindowWasOpen then
-      Exec(ExpandConstant('{app}\spine.exe'), '', '', SW_SHOW, ewNoWait, Code);
+      ExecAsOriginalUser(ExpandConstant('{app}\spine.exe'), '', '', SW_SHOW, ewNoWait, Code);
   end;
 #endif
   if Motion and not Broken then
