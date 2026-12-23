@@ -752,12 +752,23 @@ fn main() {
     }
     for (flag, adding) in [("--allow", true), ("--disallow", false)] {
         if wanted(flag) {
+            let given = after("--worktrees");
             let result = match after(flag) {
+                Some(_)
+                    if adding
+                        && wanted("--worktrees")
+                        && given.is_none_or(|g| g.starts_with("--")) =>
+                {
+                    Err(
+                        "--worktrees needs the folder that holds the project's git worktrees."
+                            .to_string(),
+                    )
+                }
                 Some(folder) if adding => control::allow(
                     &data_folder(),
                     folder,
                     wanted("--any-command"),
-                    after("--worktrees").map(String::as_str),
+                    given.map(String::as_str),
                 ),
                 Some(folder) => control::disallow(&data_folder(), folder),
                 None => Err(format!("Usage: spine {flag} \"C:\\your\\project\"")),

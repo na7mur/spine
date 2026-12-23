@@ -72,7 +72,7 @@ fn listed(project: &Path) -> Option<Vec<PathBuf>> {
     let done = Command::new("git")
         .arg("-C")
         .arg(project)
-        .args(["worktree", "list", "--porcelain"])
+        .args(["worktree", "list", "--porcelain", "-z"])
         .creation_flags(NO_WINDOW)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -83,7 +83,8 @@ fn listed(project: &Path) -> Option<Vec<PathBuf>> {
     }
     Some(
         String::from_utf8_lossy(&done.stdout)
-            .lines()
+            // With -z the records are separated by NUL and a path is never quoted, whatever letters it has.
+            .split('\0')
             .filter_map(|l| l.strip_prefix("worktree "))
             .filter_map(|p| real(Path::new(p)))
             .collect(),
@@ -127,7 +128,13 @@ pub fn verify(project: &Path, parent: &Path, folder: &Path) -> Result<PathBuf, &
     // And the entry says the same thing back: a copied .git file leads here, but the entry would name the original.
     let back =
         first_line(&entry.join("gitdir")).ok_or("the project does not know this worktree")?;
-    if !real(Path::new(&back)).is_some_and(|b| same(&b, &real(&dot_git).unwrap_or_default())) {
+    // Git may write this link relative to its own folder.
+    let back = if Path::new(&back).is_absolute() {
+        PathBuf::from(&back)
+    } else {
+        entry.join(&back)
+    };
+    if !real(&back).is_some_and(|b| same(&b, &real(&dot_git).unwrap_or_default())) {
         return Err("the project names another place for it");
     }
     // The project's own `git worktree list` names it, too.

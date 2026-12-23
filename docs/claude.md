@@ -57,6 +57,11 @@ off until *you* allow a folder, once, from a command line:
 Claude can then start only the named commands in that project's trusted `.spine.json` (`full`, or the keys under
 `commands`). To let it run any command in a folder, add `--any-command`. `--disallow` removes a folder and `--allowed`
 lists them. `spine --trust "C:\code\my-project"` says yes to the current `.spine.json` (again after any change).
+Claude cannot change this list: only you can, here. At most three runs go at once. Spine itself never
+deletes your files; it only trims its own old logs and error files in its own data folder (a command you allow runs as you, so allow only what you trust). Starting or stopping a run needs a key
+kept in your Spine data folder, so only programs on this PC that can read it can do that. When a run Claude started
+ends, anything the command left running ends with it (a compiler server or other helper a build leaves behind goes
+too). After you press Stop, Spine stays stopped until Claude calls the service tool's `start`.
 
 **Git worktrees, approved once per project (0.9.2).** If you keep a project's worktrees in one folder, approve that folder
 once, instead of every new worktree:
@@ -70,11 +75,13 @@ is a link or junction. Only named commands run there (never raw ones, even if th
 while the worktree's `.spine.json` is the one you trusted for the project. Spine's refusals say which of these it was.
 
 **Retrying.** `run_start` is not safe to repeat blindly. Give each deliberate start a new `request_id`; after a lost answer,
-send the same `request_id` with the same request and Spine returns the original run for an hour. Claude cannot change this list: only you can, here. At most three runs go at once. Spine itself never
-deletes your files; it only trims its own old logs and error files in its own data folder (a command you allow runs as you, so allow only what you trust). Starting or stopping a run needs a key
-kept in your Spine data folder, so only programs on this PC that can read it can do that. When a run Claude started
-ends, anything the command left running ends with it. After you press Stop, Spine stays stopped until Claude calls the
-service tool's `start`.
+send the same `request_id` with the same request and Spine returns the original run for an hour, with `age_seconds`
+(so a stable id such as `tests` can give back an old result: use a new id for each new attempt). The same thing still
+running is one run whatever the id.
+
+**If Spine stops by itself (0.9.2).** A small watcher process (`spine.exe --guard`) runs beside Spine and starts it again
+after a crash, even with nothing open. Stop, an update and an uninstall leave it alone; three restarts in ten minutes
+make it give up and say so in the service log. Ending Spine from Task Manager counts as a crash: press Stop instead.
 
 Because the client may be someone else's service, every answer has paths, file and test names, tokens, e-mail
 addresses, your user name, your `hide_words` and quoted source lines taken out. This is pattern

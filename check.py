@@ -994,10 +994,19 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
                 pending: bool = False, title: str = "") -> int:
     """The command's output goes to a log the monitor follows; the caller only gets the outcome."""
     stopped = False
+    # A run Spine started must be contained and logged, or it does not run: nothing it starts may outlive it unseen.
+    managed = bool(re.fullmatch(r"[0-9a-f]{16}", os.environ.get("SPINE_RUN_ID", "")))
+
+    def cannot_log():
+        if managed:
+            print("Could not start: Spine could not keep a log for this run, and a run Spine started is not run without one.", flush=True)
+            return 127
+        return run_unwatched(folder, command, done)
+
     try:
         (DATA / "runs").mkdir(parents=True, exist_ok=True)
     except OSError:
-        return run_unwatched(folder, command, done)
+        return cannot_log()
     # Spine, starting a run for Claude, names it first so the number is known before anything has been written.
     wanted = os.environ.get("SPINE_RUN_ID", "")
     by_spine = bool(wanted)                          # Spine can end this run from outside: nothing may outlive it
@@ -1025,7 +1034,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
             out.close()
             raise
     except OSError:
-        return run_unwatched(folder, command, done)
+        return cannot_log()
     with out, err:
         # With a receipt promised, nothing the command prints can end the run early: only its real exit does.
         session = re.sub(r"[^\w-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID", ""))[:80]
@@ -1128,6 +1137,25 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         print(said)
     # `more`: the caller has further commands, and being one part of them is not this command's failure.
     return 1 if code else 2 if (wrong if more else unproven) else 0
+
+
+def refuse_logged(folder: str, name: str, why: str) -> int:
+    """A run Spine started that cannot go ahead (the project's rules changed since the start): the reason is written as
+    the run's own log, so the person and Claude read it instead of finding a run that simply never appeared."""
+    run_id = os.environ.get("SPINE_RUN_ID", "")
+    said = f"Could not start: {why}"
+    print(said, flush=True)
+    if not re.fullmatch(r"[0-9a-f]{16}", run_id):
+        return 2
+    try:
+        (DATA / "runs").mkdir(parents=True, exist_ok=True)
+        log = DATA / "runs" / f"check-{time.strftime('%Y%m%d-%H%M%S')}-{run_id}.log"
+        log.write_bytes(f"[check] run: {name[:60]}\n[check] pid {os.getpid()}\n[check] title {name[:60]}\n[check] receipt\n{said}\n\n[check] exit 126\n".encode())
+        log.with_suffix(".err").write_bytes(b"")
+        slowness.save(log.with_suffix(".done"), {"exit": 126, "out": log.stat().st_size, "err": 0, "ms": 0, "doubt": ""})
+    except OSError:
+        pass
+    return 2
 
 
 def profile_checked(folder: str, name: str, expect: str = "", project: str = "") -> tuple[str, str, str]:
@@ -1235,7 +1263,7 @@ def main(argv: list[str]) -> int:
         command, why, _ = profile_checked(folder, name, given("--digest"), given("--project"))
         if why:
             print(f"Cannot run profile {name}: {why}")
-            return 2
+            return refuse_logged(folder, name, f"{why} (the project's rule file is not the one that was checked when the run was asked for)" if why == "untrusted_profile" else why)
         return run_watched(folder, command, name, title=title)
     if argv[:1] == ["resume"]:
         folder = argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd()

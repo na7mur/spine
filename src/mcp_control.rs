@@ -59,7 +59,7 @@ const SPECS: [Spec; 7] = [
      &[("action", "string", "What to do.", &["status", "start", "stop", "restart"]),
        ("force", "boolean", "Stop or restart even though runs are going (they keep running, unwatched).", &[])],
      &["action"], false, true),
-    ("run_start", "Starts a build or test run in a project folder the user has allowed, watched by Spine, and returns its run id at once. Use profile (a named command from the project's own rule file, e.g. full) or, only where the user allowed it, command. Not safe to repeat blindly: while a run is going, the same folder and command returns that run (already: true). To retry after a lost reply, send the same request_id with the same request: that returns the original run for an hour, even after it ended. The same request_id with a different request is refused. Without a request_id, a repeat after the run ended starts it again.",
+    ("run_start", "Starts a build or test run in a project folder the user has allowed, watched by Spine, and returns its run id at once. Use profile (a named command from the project's own rule file, e.g. full) or, only where the user allowed it, command. Not safe to repeat blindly: while a run is going, the same folder and command returns that run (already: true). To retry after a lost reply, send the same request_id with the same request: that returns the original run for an hour, even after it ended (age_seconds says how old it is, so a stable id such as tests can give back an old result: use a new id for each new attempt, letters, digits and - _ . only). The same request_id with a different request is refused. Without a request_id, a repeat after the run ended starts it again.",
      &[("folder", "string", "The project folder.", &[]),
        ("profile", "string", "A named command from the project's rule file; full is its main one.", &[]),
        ("command", "array", "The command as a list, e.g. [\"cargo\",\"test\"]. Only in folders allowed for any command.", &[]),
@@ -135,7 +135,7 @@ fn hint(code: &str) -> Option<&'static str> {
     Some(match code {
         "folder_not_allowed" => "That folder is not allowed. Only the user can allow it: spine --allow \"<project folder>\" (add --worktrees \"<folder that holds its git worktrees>\" to cover those too).",
         "worktree_not_approved" => "That folder is a git worktree of an allowed project, but the folder it sits in is not approved. Only the user can approve it, once for the project: spine --allow \"<project folder>\" --worktrees \"<folder that holds the worktrees>\". Nothing else is needed for later worktrees there.",
-        "worktree_not_verified" => "That folder is inside an approved worktree folder, but git does not list it as a worktree of the approved project, or its links do not point back, or a link or junction is in the way. There is nothing to approve: create it with git worktree add inside the approved folder.",
+        "worktree_not_verified" => "That folder is inside an approved worktree folder, but git does not list it as a worktree of the approved project, or its links do not point back, or a link or junction is in the way, or git itself could not answer (for example it does not trust the repository's owner). Nothing here is for the user to approve: create the worktree with git worktree add inside the approved folder, and tell the user if git reports a problem.",
         "raw_command_not_allowed" => "Only a named profile may run there (in a git worktree, never a raw command). Use profile, or in the project folder itself the user allows any command with: spine --allow \"<project folder>\" --any-command",
         "untrusted_profile" => "The project's rule file is not trusted yet, or in a git worktree it differs from the trusted one. The user trusts this version once with: spine --trust \"<project or worktree folder>\"",
         "no_such_profile" => "The project's rule file has no such name. Names are the keys under commands, or full.",
@@ -233,7 +233,13 @@ impl Mcp {
                     Ok(said) if said["ok"] == true => {
                         let mut out = self.shape(&said);
                         // Only a monitor of level 2 or later gives the original run back for a repeated request id.
-                        out["retry_safe"] = json!(speaks >= 2 && !text("request_id").is_empty());
+                        let id = text("request_id");
+                        let clean: String = id
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
+                            .take(64)
+                            .collect();
+                        out["retry_safe"] = json!(speaks >= 2 && !id.is_empty() && clean == id);
                         out
                     }
                     Ok(said) => failed(said["error"].as_str().unwrap_or("start_failed")),
@@ -325,7 +331,15 @@ impl Mcp {
         let state = said["state"].as_str().unwrap_or("unknown");
         let mut out = json!({"ok": !["unknown", "lost"].contains(&state), "run": said["run"], "state": state});
         for key in [
-            "woke", "already", "exit", "seconds", "percent", "step", "window", "stalls",
+            "woke",
+            "already",
+            "age_seconds",
+            "exit",
+            "seconds",
+            "percent",
+            "step",
+            "window",
+            "stalls",
         ] {
             if !said[key].is_null() {
                 out[key] = said[key].clone();
