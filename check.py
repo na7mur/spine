@@ -822,41 +822,75 @@ def plain_title(folder: str, command, explicit: str = "") -> str:
     return f"{project[:1].upper()}{project[1:]} \u00b7 {kind}"
 
 
-def kill_with_me(child: subprocess.Popen):
-    """Windows only: puts the command in a job that ends when this wrapper does, so stopping the wrapper from outside
-    (Spine's run_stop) can never leave the command or what it started running.  Returns what must be kept alive."""
-    if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
+class Job:
+    """Windows only: the job object a managed run's command lives in.  It is made before the command, the command is
+    started suspended and put in it, and only then does it run, so nothing it starts, however fast, can be outside.
+    When the run ends, everything still in it is ended; closing it (this wrapper going away) does the same."""
 
-    class Basic(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
 
-    class Counts(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
 
-    class Extended(ctypes.Structure):
-        _fields_ = [("Basic", Basic), ("Io", Counts), ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+        class Counts(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
 
-    try:
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        class Extended(ctypes.Structure):
+            _fields_ = [("Basic", Basic), ("Io", Counts), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        self.k = k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.ctypes, self.wintypes = ctypes, wintypes
         k.CreateJobObjectW.restype = ctypes.c_void_p
         k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         k.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
         k.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        job = k.CreateJobObjectW(None, None)
+        k.IsProcessInJob.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL)]
+        k.TerminateJobObject.argtypes = [ctypes.c_void_p, wintypes.UINT]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        self.handle = k.CreateJobObjectW(None, None)
         info = Extended()
         info.Basic.LimitFlags = 0x2000                  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-            return None
-        k.AssignProcessToJobObject(job, int(child._handle))
-        return job
+        if not self.handle or not k.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            raise OSError(f"the job object could not be made (error {ctypes.get_last_error()})")
+
+    def hold(self, child: subprocess.Popen):
+        """Puts the (suspended) command in the job and checks that it is there.  Raises OSError when it cannot."""
+        k, ctypes = self.k, self.ctypes
+        if not k.AssignProcessToJobObject(self.handle, int(child._handle)):
+            raise OSError(f"the command could not be put in the job (error {ctypes.get_last_error()})")
+        inside = self.wintypes.BOOL()
+        if not k.IsProcessInJob(int(child._handle), self.handle, ctypes.byref(inside)) or not inside.value:
+            raise OSError("the command is not in the job after all")
+
+    def release(self, child: subprocess.Popen):
+        """Lets the command run (it was started suspended)."""
+        nt = self.ctypes.WinDLL("ntdll")
+        nt.NtResumeProcess.argtypes = [self.ctypes.c_void_p]
+        if nt.NtResumeProcess(int(child._handle)) != 0:
+            raise OSError("the command could not be let go after it was put in the job")
+
+    def end(self):
+        """Ends whatever is still in the job (the command's own helpers) and lets go of it.  Only members of this one
+        job: no process is looked up by name or number."""
+        if self.handle:
+            self.k.TerminateJobObject(self.handle, 1)
+            self.k.CloseHandle(self.handle)
+            self.handle = None
+
+
+def contain() -> "Job | None":
+    """The job a managed run's command goes in, or None when it cannot be made (the caller refuses to run then)."""
+    if os.name != "nt":
+        return None
+    try:
+        return Job()
     except (OSError, AttributeError, ValueError):
         return None
 
@@ -979,24 +1013,42 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         shell = isinstance(command, str)            # a command line from the project's own rules
         args = command if shell else [shutil.which(command[0]) or command[0], *command[1:]]
         print(f"watching: {log}", flush=True)
+        job = None
+        if by_spine and os.name == "nt":
+            job = contain()
         try:
+            if by_spine and os.name == "nt" and job is None:
+                raise OSError("Spine could not set up the container that holds the command and what it starts")
             # By Spine: in a group of its own, on this wrapper's hidden console, so Spine's Stop can ask it politely.
+            # Started suspended, put in its job, checked, and only then let go.
             child = subprocess.Popen(args, shell=shell, cwd=folder, stdout=out, stderr=err,
-                                     creationflags=0x00000200 if by_spine and os.name == "nt" else 0,
+                                     creationflags=(0x00000200 if by_spine and os.name == "nt" else 0) | (0x4 if job else 0),
                                      env=child_env(done))
+            if job:
+                try:
+                    job.hold(child)
+                    job.release(child)
+                except OSError:
+                    child.kill()
+                    child.wait()
+                    raise
         except OSError as problem:                  # a typo, a missing program, a folder path Windows will not accept
             said = f"Could not start: {could_not_start(command, problem)}"
+            if job:
+                job.end()
             out.write(f"{said}\n".encode())
             print(said, flush=True)
             code = 127
         else:
-            held = kill_with_me(child) if by_spine else None
             if by_spine and hasattr(signal, "SIGBREAK"):
                 signal.signal(signal.SIGBREAK, on_break)
-            code, stopped = wait_for_command(child)
+            try:
+                code, stopped = wait_for_command(child)
+            finally:
+                if job:
+                    job.end()                       # the run's own helpers end with it, whatever they were
             if stopped:
                 code = code or 130                  # a run somebody stopped is never a pass, however politely it ended
-            del held
     took = int((time.monotonic() - started) * 1000)
     # Written whole or not at all, after the child has ended, with how much each stream holds.
     shown = command if isinstance(command, str) else subprocess.list2cmdline(command)
