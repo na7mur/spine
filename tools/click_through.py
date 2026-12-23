@@ -175,6 +175,11 @@ def main(exe_arg, pictures):
     shutil.copy2(exe_arg, exe)
     data = work / "data"
     (data / "runs").mkdir(parents=True)
+    # CLICK_SPOT="x,y": every window opens there (for a second monitor, so the test stays off the main screen).
+    if os.environ.get("CLICK_SPOT"):
+        x, y = (int(n) for n in os.environ["CLICK_SPOT"].split(","))
+        for name in ("window-spot.json", "window-main-spot.json"):
+            (data / name).write_text(json.dumps({"x": x, "y": y}), "utf-8")
     steps = '["Fetch dependencies","Format check","Lint","Unit tests","Build release"]'
     (data / "profiles.json").write_text(f'[{{"name":"Unit tests","folder":"unit-tests","steps":{steps}}}]', "utf-8")
     env = dict(os.environ, SPINE_DEMO="1", SPINE_PORT=str(PORT), SPINE_DATA=str(data), LOCALAPPDATA=str(work / "local"))
