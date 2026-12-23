@@ -344,6 +344,73 @@ def main():
     said, err = start_in(trees / "a")
     check(err and said["error"] == "folder_not_allowed", "taking the project off the list takes its work folder with it")
 
+    # ---- the connector and the monitor agree on a version -------------------------------------------------------------------
+    import http.server
+    import threading
+    fake_says = {}
+
+    class Fake(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, body):
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/health":
+                self.reply({"ok": True, "app": "spine", "version": "9.9.9", "uptime": 5, **fake_says})
+            elif path == "/tasks":
+                self.reply({"ok": True, "tasks": [], "started": []})
+            else:
+                self.reply({})
+
+        def do_POST(self):
+            path = self.path.split("?")[0]
+            if path == "/run/start":
+                self.reply({"ok": True, "run": "0123456789abcdef", "state": "starting"})
+            elif path == "/run/stop":
+                self.reply({"ok": True, "run": "0123456789abcdef", "result": "stopped"})
+            else:
+                self.reply({"ok": True})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 8796), Fake)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    other = work / "other-data"
+    other.mkdir()
+    fake_env = dict(ENV, SPINE_PORT="8796", SPINE_DATA=str(other))
+    old_client = Connector(env=fake_env)
+    for says, what, can_start, level in (
+            ({"control": 2, "control_min": 1}, "a monitor of this version", True, 2),
+            ({"control": 1}, "an older monitor that says only its own level", True, 1),
+            ({"control": 3, "control_min": 1}, "a newer monitor that still speaks ours", True, 2)):
+        fake_says.clear()
+        fake_says.update(says)
+        said, err = old_client.call("run_start", folder=str(PROJ), profile="full", request_id="v", window=False)
+        check(not err and said["ok"] and said["retry_safe"] is (level >= 2), f"{what}: a start goes through, retry_safe says {said.get('retry_safe')}")
+        said, _ = old_client.call("tasks")
+        check(said["ok"] and said["speaks"] == level, f"{what}: they speak version {said.get('speaks')}")
+    for says, what, code in (({"control": 5, "control_min": 4}, "a monitor that no longer speaks any version of ours", "connector_old"),
+                             ({"control": 0}, "a monitor from before the control tools", "update_needed")):
+        fake_says.clear()
+        fake_says.update(says)
+        said, err = old_client.call("run_start", folder=str(PROJ), profile="full", window=False)
+        check(err and said["error"] == code and "hint" in said, f"{what}: starting is refused as {said.get('error')}")
+        said, err = old_client.call("tasks")
+        check(not err and said["ok"], "reading still works")
+        said, err = old_client.call("run_stop", run="0123456789abcdef")
+        check(not err and said["ok"], "and so does stopping")
+        said, err = old_client.call("label", run="0123456789abcdef", title="x")
+        check(err and said["error"] == code, "but not changing things")
+    old_client.close()
+    server.shutdown()
+
     c.call("service", action="stop", force=True)
     time.sleep(1.0)
     check(not up(), "everything ends with Spine stopped")

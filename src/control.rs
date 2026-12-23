@@ -18,8 +18,15 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const NO_WINDOW: u32 = 0x0800_0000;
-/// The control interface this build speaks.  `/health` reports it, so an older monitor can be told apart.
-pub const LEVEL: u32 = 1;
+/// The control interface this build speaks, and the oldest it still answers.  `/health` reports both, so a connector
+/// (which may be older or newer than this program: an update leaves the connector Claude started running) can pick the
+/// highest version they share, or tell that there is none.  Level 2 (0.9.2): request ids give back the original run,
+/// work folders, `request_id_reused` and the worktree refusals.  Anything that changes what a level-1 connector reads
+/// must raise `MIN_LEVEL` only when it really cannot be answered any more.
+pub const LEVEL: u32 = 2;
+pub const MIN_LEVEL: u32 = 1;
+/// What this build can do beyond the basics, in words a connector may look for.
+pub const CAPS: [&str; 3] = ["request_ids", "worktrees", "concurrent_calls"];
 /// Runs started this way at once, and starts per minute.
 pub const MOST_LIVE: usize = 3;
 pub const MOST_PER_MINUTE: usize = 20;
