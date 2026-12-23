@@ -190,6 +190,13 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_will_not_start_names_the_installer_start_and_the_way_out() {
+        let why = fed(&["The system cannot execute the specified program."]).diagnose();
+        assert!(why.0.contains("started by an installer"), "{}", why.0);
+        assert!(why.1.contains("Restart Spine"), "{}", why.1);
+    }
+
+    #[test]
     fn only_a_rust_log_is_called_rust() {
         // W7: any line starting "error:" used to be shown as "Rust did not compile".
         let plain = fed(&["error: auth failed for user bob"]).diagnose().0;
@@ -2280,6 +2287,17 @@ impl Run {
             return pair(
                 "PyInstaller could not package the app.",
                 "Close the app if it is open, then rebuild.",
+            );
+        }
+        // Windows' Redirection Guard, inherited from the installer that started Spine, refuses the links a tool such as
+        // rustup's cargo is made of; cmd then says only this.
+        let recent = self.recent_lines().join("\n");
+        if re!(r"(?i)the system cannot execute the specified program").is_match(&recent)
+            || re!(r"(?i)the system cannot execute the specified program").is_match(&everything)
+        {
+            return (
+                "A program would not start (\"The system cannot execute the specified program\"). Spine was probably started by an installer, and Windows then refuses linked programs such as cargo.".into(),
+                "Restart Spine once (the service tool's restart, or Quit it and open it again), then run it again.".into(),
             );
         }
         // A script's crash is often the last thing it printed, with no error word before it: look there too.
