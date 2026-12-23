@@ -172,6 +172,27 @@ mod tests {
     }
 
     #[test]
+    fn a_chained_python_error_shows_the_last_one() {
+        let why = fed(&[
+            "Traceback (most recent call last):",
+            "  File \"C:\\w\\a.py\", line 3, in first",
+            "KeyError: 'x'",
+            "",
+            "During handling of the above exception, another exception occurred:",
+            "",
+            "Traceback (most recent call last):",
+            "  File \"C:\\w\\a.py\", line 9, in second",
+            "RuntimeError: gave up",
+        ])
+        .diagnose()
+        .0;
+        assert_eq!(
+            why,
+            "Python stopped with an error: RuntimeError: gave up (a.py:9)"
+        );
+    }
+
+    #[test]
     fn another_tools_words_do_not_interrupt_a_build_with_steps() {
         let run = fed(&["=== Building ===", "fatal: not a git repository"]);
         assert!(run.pending.iter().all(|p| p.severity == "warning"));

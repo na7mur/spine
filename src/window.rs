@@ -2052,6 +2052,8 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
                     && run["percent"].as_f64().unwrap_or(0.0) <= 0.0
                     && gdi::motion()
             });
+            // The Windows animation setting may have been changed since the window opened.
+            gdi::refresh_motion();
             with_state(|s| dump_controls(s));
             let busy = with_state(|s| {
                 if s.hold.is_some_and(|at| at.elapsed().as_millis() >= HOLD_MS) {

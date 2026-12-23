@@ -216,9 +216,13 @@ pub fn allow_command(folder: &Path, profile: Option<&Path>) -> Option<String> {
             return None;
         }
         if let Some(rest) = profile.and_then(|p| {
-            let p = p.to_string_lossy().trim_end_matches('\\').to_lowercase();
-            let t = text.to_lowercase();
-            (t.starts_with(&format!("{p}\\"))).then(|| text[p.len()..].to_string())
+            let p = p.to_string_lossy().trim_end_matches('\\').to_string();
+            // Compared byte for byte (ASCII case ignored), so a name with other letters cannot shift the cut.
+            let head_ok = text.len() > p.len()
+                && text.is_char_boundary(p.len())
+                && text[..p.len()].eq_ignore_ascii_case(&p)
+                && text[p.len()..].starts_with('\\');
+            head_ok.then(|| text[p.len()..].to_string())
         }) {
             return Some(format!("\"$env:USERPROFILE{rest}\""));
         }

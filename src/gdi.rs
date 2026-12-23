@@ -408,6 +408,23 @@ fn light_theme() -> bool {
     status == 0 && value == 1
 }
 
+/// Reads Windows' "Animation effects" setting again (it can be changed while a window is open).  SPINE_MOTION=on or off
+/// stands in for it, for tests of the moving parts; the setting itself is never changed.
+pub fn refresh_motion() {
+    let forced = match std::env::var("SPINE_MOTION").as_deref() {
+        Ok("on") => Some(true),
+        Ok("off") => Some(false),
+        _ => None,
+    };
+    let now = forced.unwrap_or_else(|| {
+        let mut on: i32 = 1;
+        // SAFETY: a live out-parameter of the size the call writes (a BOOL).
+        let read = unsafe { SystemParametersInfoW(0x1042, 0, (&mut on as *mut i32).cast(), 0) };
+        read == 0 || on != 0
+    });
+    MOTION.store(now, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// False when Windows is asked to cut animation down: nothing may then move.
 pub fn motion() -> bool {
     MOTION.load(std::sync::atomic::Ordering::Relaxed)
@@ -845,16 +862,7 @@ pub fn start() -> f32 {
     // SAFETY: plain start-up calls with live out-parameters; the screen DC is released.
     unsafe {
         SetProcessDPIAware();
-        let mut on: i32 = 1;
-        if SystemParametersInfoW(0x1042, 0, (&mut on as *mut i32).cast(), 0) != 0 {
-            MOTION.store(on != 0, std::sync::atomic::Ordering::Relaxed);
-        }
-        // For tests of the moving parts: SPINE_MOTION=on or off stands in for the Windows setting (which is never changed).
-        match std::env::var("SPINE_MOTION").as_deref() {
-            Ok("on") => MOTION.store(true, std::sync::atomic::Ordering::Relaxed),
-            Ok("off") => MOTION.store(false, std::sync::atomic::Ordering::Relaxed),
-            _ => {}
-        }
+        refresh_motion();
         let mut token = 0usize;
         let input = StartupInput {
             version: 1,
