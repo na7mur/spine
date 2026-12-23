@@ -697,7 +697,13 @@ impl Monitor {
             }
             // Over: nothing is running, or the log has been quiet for half an hour.
             // A run that has spoken again after being given up on gets the half hour.
-            let over = (tree.is_empty() && silent > 120.0 && !run.woke) || silent > 1800.0;
+            // Only a build tool that was already running when the log was made can still be writing to it: one that
+            // started later (another build, opened after this one) is no reason to go on calling it running.
+            let writers = tree
+                .iter()
+                .filter(|p| could_have_written(at - p.age as f64, run.created))
+                .count();
+            let over = (writers == 0 && silent > 120.0 && !run.woke) || silent > 1800.0;
             // A wrapped run ends with its receipt; without one only the death of the wrapper ends it.
             // Windows gives a dead process's number to a new one: only one older than the log is the wrapper.
             let alive = run.wrapper != 0
@@ -721,7 +727,7 @@ impl Monitor {
             if !run.receipted && !run.timed() && !summary.is_empty() {
                 run.state = run.verdict_from_log();
                 // Words alone can prove a pass only once nothing is left running to add to them.
-                if run.state == RunState::Passed && !tree.is_empty() {
+                if run.state == RunState::Passed && writers > 0 {
                     run.state = RunState::Ended;
                 }
             } else {
@@ -1833,6 +1839,51 @@ mod pile_up_tests {
         let left = files(&data.join("runs"), ".log").len();
         assert!(left <= 40, "{left} logs left");
         assert!(m.runs.len() <= 40, "{} runs remembered", m.runs.len());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+}
+
+#[cfg(test)]
+mod other_builds_tests {
+    use super::*;
+
+    /// A finished log without an end marker must not stay "running" because another build was opened after it.
+    #[test]
+    fn a_build_that_started_after_a_log_does_not_keep_it_running() {
+        let data = std::env::temp_dir().join(format!("spine-others-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(std::fs::create_dir_all(&data).is_ok());
+        let log = data.join("build.log");
+        assert!(std::fs::write(&log, "compiling\nlinking\n").is_ok());
+        let tool = |age: i64| Sample {
+            tree: vec![crate::procs::Proc {
+                pid: 1,
+                name: "cargo.exe".into(),
+                age,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let state_after = |tool_age: i64| {
+            let mut m = Monitor::new(Paths { data: data.clone() }, false, false);
+            let key = log.to_string_lossy().to_string();
+            m.runs
+                .insert(key.clone(), Run::new(&log, Some(now() - 3600.0)));
+            m.read_logs();
+            if let Some(run) = m.runs.get_mut(&key) {
+                run.pretend_quiet(300.0);
+            }
+            m.check(tool(tool_age));
+            m.runs.get(&key).map(|r| r.state)
+        };
+        // Another build opened ten minutes ago, long after this log was made: this one is over.
+        assert_ne!(
+            state_after(600),
+            Some(RunState::Running),
+            "a later build kept it running"
+        );
+        // A build that was already going when the log was made may still be writing to it.
+        assert_eq!(state_after(7200), Some(RunState::Running));
         let _ = std::fs::remove_dir_all(&data);
     }
 }

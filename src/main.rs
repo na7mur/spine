@@ -8,6 +8,7 @@
 
 mod claude;
 mod control;
+mod guard;
 mod jobs;
 mod mcp;
 mod procs;
@@ -786,6 +787,13 @@ fn main() {
         mcp::serve(data_folder());
         return;
     }
+    // The guard beside a monitor: starts Spine again if that monitor ends by itself (see guard.rs).
+    if wanted("--guard") {
+        if let Some(pid) = after("--guard").and_then(|p| p.parse::<u32>().ok()) {
+            guard::watch(pid, &data_folder());
+        }
+        return;
+    }
     if wanted("--window") {
         let task = args
             .iter()
@@ -915,6 +923,13 @@ fn main() {
         .and_then(|p| p.parent().map(PathBuf::from))
     {
         std::thread::spawn(move || remove_old_copies(&folder));
+    }
+    // Never from a test or a side copy on a chosen port, unless asked to (SPINE_GUARD=1, for the guard's own test).
+    let guard_wanted = !demo
+        && (fixed.is_none() || std::env::var("SPINE_GUARD").is_ok_and(|v| v == "1"))
+        && std::env::var("SPINE_NO_GUARD").is_err();
+    if guard_wanted {
+        guard::start(std::process::id());
     }
     let started = now();
     let data_folder_shared = Arc::new(shared.lock().paths.data.clone());
