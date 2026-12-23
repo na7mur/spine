@@ -247,10 +247,13 @@ impl Mcp {
                         let mut out = failed(code);
                         // The one thing only the user can do, written out so it can be pasted: never run by Claude.
                         if matches!(code, "folder_not_allowed" | "worktree_not_approved") {
-                            let profile = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+                            let profile =
+                                std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
                             let command = crate::control::canonical_folder(&text("folder"))
                                 .ok()
-                                .and_then(|f| crate::worktrees::allow_command(&f, profile.as_deref()));
+                                .and_then(|f| {
+                                    crate::worktrees::allow_command(&f, profile.as_deref())
+                                });
                             if let Some(command) = command {
                                 out["hint"] = json!(format!(
                                     "Only the user can allow this, once. Give them this exact command to run in PowerShell, and do not run it yourself: {command}"
