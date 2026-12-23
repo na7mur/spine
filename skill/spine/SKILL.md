@@ -28,7 +28,7 @@ get one short answer instead of a log.
 4. `service` with `status`, `start`, `stop`, `restart`. Start works when Spine is not running. After `stop` Spine stays
    stopped until you call `start` yourself, and every other tool answers `error: stopped`. `stop` and `restart`
    refuse (`busy`) while runs are going unless `force` is true: do not force it without the user's say-so.
-5. Asking again for the same run returns the same run (`already: true`), so a repeat is harmless.
+5. `run_start` is not safe to repeat blindly. Give each deliberate start a new `request_id`. If a reply is lost, send the same `request_id` with the same request: that returns the original run (`already: true`) for an hour, even after it ended. The same id with a different request is refused (`request_id_reused`). Without a `request_id`, a repeat after the run ended starts it again, so look at `tasks` first.
 
 If `run_start` answers `folder_not_allowed`, `raw_command_not_allowed` or `untrusted_profile`, stop and tell the user
 what the `hint` says: only they can allow a folder (`spine --allow "<folder>"`, add `--any-command` for raw commands)
