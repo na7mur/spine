@@ -2,7 +2,7 @@
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 
 //! The tools that drive Spine: its service, runs started in folders a person allowed, and windows.  Every answer is a
-//! short structured record (ids, words from a fixed set, numbers), never a log.  Asking twice is always safe.
+//! short structured record (ids, words from a fixed set, numbers), never a log.  Asking twice is safe for everything but `run_start` (see its description).
 
 use super::{Mcp, NO_WINDOW};
 use serde_json::{json, Map, Value};
@@ -41,14 +41,14 @@ const SPECS: [Spec; 7] = [
      &[("action", "string", "What to do.", &["status", "start", "stop", "restart"]),
        ("force", "boolean", "Stop or restart even though runs are going (they keep running, unwatched).", &[])],
      &["action"], false, true),
-    ("run_start", "Starts a build or test run in a project folder the user has allowed, watched by Spine, and returns its run id at once. Use profile (a named command from the project's own rule file, e.g. full) or, only where the user allowed it, command. Asking again for the same thing returns the same run.",
+    ("run_start", "Starts a build or test run in a project folder the user has allowed, watched by Spine, and returns its run id at once. Use profile (a named command from the project's own rule file, e.g. full) or, only where the user allowed it, command. Not safe to repeat blindly: while a run is going, the same folder and command returns that run (already: true). To retry after a lost reply, send the same request_id with the same request: that returns the original run for an hour, even after it ended. The same request_id with a different request is refused. Without a request_id, a repeat after the run ended starts it again.",
      &[("folder", "string", "The project folder.", &[]),
        ("profile", "string", "A named command from the project's rule file; full is its main one.", &[]),
        ("command", "array", "The command as a list, e.g. [\"cargo\",\"test\"]. Only in folders allowed for any command.", &[]),
        ("title", "string", "Plain words for the window: the thread or task, e.g. Fix login bug.", &[]),
        ("job", "string", "Plain words for what is running, e.g. Running tests. Never a raw command.", &[]),
        ("window", "boolean", "Open a window for it on screen (default true).", &[]),
-       ("request_id", "string", "Any text of yours; repeating it returns the same run.", &[])],
+       ("request_id", "string", "Any text of yours, new for each deliberate start. Sending it again with the same request gives back the original run; with a different request it is refused.", &[])],
      &["folder"], false, false),
     ("run_stop", "Force-ends a run Spine started, with everything it started (no chance to clean up, so a half-finished git or install step may leave a lock). Stopping one that already ended is fine.",
      &[("run", "string", "The run id from run_start.", &[])], &["run"], false, true),
@@ -85,7 +85,7 @@ pub fn specs() -> Vec<Value> {
                 input["required"] = json!(required);
             }
             json!({"name": name, "description": about, "inputSchema": input,
-                   "annotations": {"readOnlyHint": reads, "destructiveHint": ends, "idempotentHint": true}})
+                   "annotations": {"readOnlyHint": reads, "destructiveHint": ends, "idempotentHint": *name != "run_start"}})
         })
         .collect()
 }
@@ -122,6 +122,7 @@ fn hint(code: &str) -> Option<&'static str> {
         "bad_rules_file" => "The project's rule file is not valid JSON.",
         "python_not_found" => "Starting a run needs Python 3.10 or newer on this PC.",
         "too_many_runs" => "Three runs are already going. Wait for one or stop one.",
+        "request_id_reused" => "That request_id was used for a different request. Use a new request_id for a new start.",
         "too_fast" => "Too many starts in a minute. Wait a little.",
         "could_not_stop" => "The run is still going: it may need rights Spine lacks. Tell the user.",
         "no_such_folder" | "bad_folder" => "Give an existing folder on a local drive.",

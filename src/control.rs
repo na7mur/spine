@@ -25,6 +25,8 @@ pub const MOST_LIVE: usize = 3;
 pub const MOST_PER_MINUTE: usize = 20;
 /// A start that has not shown a process yet is still believed this long.
 const STARTING: f64 = 20.0;
+/// A request id is remembered this long after it was used, so a repeated start gives back the original run.
+const REMEMBER_REQUEST: f64 = 3600.0;
 
 // ---- who may start what ------------------------------------------------------------------------------------------
 
@@ -577,22 +579,26 @@ impl Control {
 
     /// Decides at once whether a request may start, and notes it so a second identical one finds it.
     pub fn reserve(&mut self, key: u64, request: &str, window: bool, now: f64) -> Reserved {
-        // Asking again, with the same request id or for the same thing already running, is not a second run.
+        // A request id is remembered for an hour, also after its run ended: asking again after a lost reply gives back
+        // that run, never a second one.  The same id for a different request is refused, and a new id is a rerun on
+        // purpose.  (Kept in the saved list, so it also survives a restart of Spine; the list is capped.)
+        if !request.is_empty() {
+            if let Some(old) = self
+                .table
+                .iter()
+                .find(|s| s.request == request && now - s.at < REMEMBER_REQUEST)
+            {
+                return if old.key == key {
+                    Reserved::Existing(old.id.clone())
+                } else {
+                    Reserved::Refused("request_id_reused")
+                };
+            }
+        }
+        // Without a request id, only the same thing still running is not a second run.
         let same = |s: &&Started| !s.cancelled && alive(s, now) && s.key == key;
         if let Some(found) = self.table.iter().find(same) {
             return Reserved::Existing(found.id.clone());
-        }
-        if !request.is_empty() {
-            // Only while it is going: the same request id after the run ended is a new run, never a stale result.
-            if let Some(old) = self.table.iter().find(|s| {
-                s.request == request
-                    && s.key == key
-                    && now - s.at < 600.0
-                    && !s.cancelled
-                    && alive(s, now)
-            }) {
-                return Reserved::Existing(old.id.clone());
-            }
         }
         self.recent.retain(|t| now - t < 60.0);
         if self.live(now).len() >= MOST_LIVE {
@@ -1390,8 +1396,55 @@ mod tests {
             matches!(control.reserve(1, "build", false, 101.0), Reserved::Existing(id) if id == first)
         );
         assert!(
-            matches!(control.reserve(2, "build", false, 102.0), Reserved::New(_)),
-            "another folder or command"
+            matches!(
+                control.reserve(2, "build", false, 102.0),
+                Reserved::Refused("request_id_reused")
+            ),
+            "the same id for another folder or command is refused"
+        );
+        assert!(
+            matches!(control.reserve(2, "build2", false, 102.0), Reserved::New(_)),
+            "a new id is a deliberate new start"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_repeated_start_after_a_lost_reply_gives_back_the_run_that_already_ended() {
+        let data = temp("lost-reply");
+        let mut control = Control::load(&data);
+        let Reserved::New(first) = control.reserve(1, "tests", false, 100.0) else {
+            panic!()
+        };
+        control.commit(&first, 4_000_000); // no such process: the run is over
+        assert!(!alive(control.entry(&first).unwrap(), 200.0));
+        assert!(
+            matches!(control.reserve(1, "tests", false, 200.0), Reserved::Existing(id) if id == first),
+            "the run has ended, the reply was lost: the same request gives the original run"
+        );
+        // After Spine restarted, too: the table is read back.
+        let mut again = Control::load(&data);
+        assert!(
+            matches!(again.reserve(1, "tests", false, 300.0), Reserved::Existing(id) if id == first)
+        );
+        // Without a request id, a finished run is not given back: that is a rerun.
+        assert!(matches!(
+            again.reserve(1, "", false, 301.0),
+            Reserved::New(_)
+        ));
+        // An hour later the id is forgotten.
+        assert!(matches!(
+            again.reserve(1, "tests", false, 100.0 + REMEMBER_REQUEST + 1.0),
+            Reserved::New(_)
+        ));
+        // A stopped run's id still gives that run back (a retry of the start is not a rerun).
+        let Reserved::New(stopped) = again.reserve(5, "x", false, 400.0) else {
+            panic!()
+        };
+        again.commit(&stopped, 4_000_000);
+        again.finish_stop(&stopped, true);
+        assert!(
+            matches!(again.reserve(5, "x", false, 401.0), Reserved::Existing(id) if id == stopped)
         );
         let _ = std::fs::remove_dir_all(&data);
     }
