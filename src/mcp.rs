@@ -137,6 +137,16 @@ fn signature(reason: &str) -> String {
     cut(re!(r"\s+").replace_all(&text, " ").trim(), 200).to_string()
 }
 
+/// The tests counted so far in a run, as passed and failed (a failed one is counted in `ran` too).
+pub(crate) fn test_counts(run: &Value) -> Option<Value> {
+    let ran = run["tests"]["done"].as_u64().unwrap_or(0);
+    let failed = run["tests"]["failed"].as_u64().unwrap_or(0);
+    (ran > 0 || failed > 0).then(|| {
+        let ran = ran.max(failed);
+        json!({"passed": ran - failed, "failed": failed, "ran": ran})
+    })
+}
+
 /// Failure text too bare to say what went wrong ("error", "build failed", "exit code #"): a fix noted for it would be
 /// offered for every unrelated failure that reads the same, so none is kept or shown.  It takes at least two words
 /// that are not just failure words.
@@ -423,6 +433,10 @@ impl Mcp {
             .unwrap_or("");
         let mut out = json!({"step": found["step"], "kind": found["category"], "why": why, "next": found["next"],
                              "lines": digest(&texts(&found["lines"]))});
+        // How many tests passed and failed so far: the count that was asked for with the first error.
+        if let Some(counts) = test_counts(&self.view()["run"]) {
+            out["tests"] = counts;
+        }
         // Looking at a failure changes nothing on disk.
         let known = self.fixes();
         let sig = signature(why);
@@ -453,11 +467,13 @@ impl Mcp {
             "quiet_for",
             "no_estimate",
             "finish",
-            "tests",
         ] {
             if !run[key].is_null() {
                 out.insert(key.into(), run[key].clone());
             }
+        }
+        if let Some(counts) = test_counts(run) {
+            out.insert("tests".into(), counts);
         }
         out.insert("now".into(), run["sub_label"].clone());
         let steps: Vec<Value> = run["steps"]
@@ -1029,6 +1045,19 @@ fn said_panic() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_counts_say_passed_and_failed() {
+        use super::test_counts;
+        use serde_json::json;
+        let c = test_counts(&json!({"tests": {"done": 5, "failed": 2}})).unwrap();
+        assert_eq!((c["passed"].as_u64(), c["failed"].as_u64(), c["ran"].as_u64()), (Some(3), Some(2), Some(5)));
+        // a failed count with nothing else (a log that only said so) still reads sensibly
+        let c = test_counts(&json!({"tests": {"done": 0, "failed": 1}})).unwrap();
+        assert_eq!((c["passed"].as_u64(), c["ran"].as_u64()), (Some(0), Some(1)));
+        assert!(test_counts(&json!({"tests": {"done": 0, "failed": 0}})).is_none());
+        assert!(test_counts(&json!({})).is_none());
+    }
+
     use super::*;
 
     #[test]

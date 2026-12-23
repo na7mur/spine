@@ -37,8 +37,8 @@ BEGIN
       VALUE "OriginalFilename", "spine.exe"
       VALUE "CompanyName", "nazmur"
       VALUE "LegalCopyright", "Copyright (c) 2026 Red CodeK and na7mur. All rights reserved."
-      VALUE "FileVersion", "0.9.2"
-      VALUE "ProductVersion", "0.9.2"
+      VALUE "FileVersion", "0.9.3"
+      VALUE "ProductVersion", "0.9.3"
     END
   END
   BLOCK "VarFileInfo"

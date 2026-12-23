@@ -460,8 +460,8 @@ fn controls(s: &State) -> Vec<(Control, Rect)> {
         all.push((Control::Picker, PICKER));
     }
     all.extend([
-        (Control::Pin, PIN),
-        (Control::PopOut, POPOUT),
+        (Control::Pin, pin_rect(s.pinned)),
+        (Control::PopOut, popout_rect(s.pinned)),
         (Control::Update, UPDATE),
     ]);
     all.extend((0..BUTTONS.len()).map(|i| (Control::Button(i), button_rect(i))));
@@ -485,6 +485,24 @@ fn control_at(s: &State, at: (f32, f32)) -> Option<Control> {
         .map(|c| c.0)
 }
 
+/// For the UI tester only (SPINE_UITEST set): the window's controls, as names and rectangles, in a file next to the
+/// window's data, so a test can press each one by name instead of guessing from the picture.
+fn dump_controls(s: &State) {
+    if std::env::var_os("SPINE_UITEST").is_none() {
+        return;
+    }
+    let list: Vec<Value> = controls(s)
+        .into_iter()
+        .map(|(c, r)| serde_json::json!({"name": format!("{c:?}"), "rect": [r.0, r.1, r.2, r.3]}))
+        .collect();
+    let _ = std::fs::write(
+        s.data.join(format!("window-controls-{}.json", std::process::id())),
+        serde_json::json!({"controls": list, "tab": s.tab, "pinned": s.pinned, "task": s.task.is_some(),
+               "state": s.view["run"]["state"]})
+        .to_string(),
+    );
+}
+
 /// The mouse is over this control.
 fn hovered(s: &State, control: Control) -> bool {
     s.mouse.is_some_and(|m| control_at(s, m) == Some(control))
@@ -492,7 +510,31 @@ fn hovered(s: &State, control: Control) -> bool {
 
 const PICKER: (f32, f32, f32, f32) = (24.0, 108.0, 176.0, 24.0);
 const PIN: (f32, f32, f32, f32) = (214.0, 108.0, 56.0, 24.0);
-const POPOUT: (f32, f32, f32, f32) = (282.0, 108.0, 64.0, 24.0);
+/// The gap between two links on the same line: the one the top links (Dark mode, Auto, Open page) have.
+const LINK_GAP: f32 = 12.0;
+
+/// How wide a link's words are at 12.5px, measured once (the same Arial the window draws with).
+fn link_width(words: &str) -> f32 {
+    static WIDTHS: std::sync::Mutex<Vec<(String, f32)>> = std::sync::Mutex::new(Vec::new());
+    let mut known = WIDTHS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, w)) = known.iter().find(|(k, _)| k == words) {
+        return *w;
+    }
+    let w = Canvas::recording(1, 1, 1.0).measure(words, 12.5, gdi::Face::Body);
+    known.push((words.to_string(), w));
+    w
+}
+
+/// Pin takes the room its word needs ("Pin" or "Pinned"), and Pop out follows it at the same gap as the top links.
+fn pin_rect(pinned: bool) -> Rect {
+    let words = if pinned { "Pinned" } else { "Pin" };
+    (PIN.0, PIN.1, link_width(words).ceil() + 4.0, PIN.3)
+}
+
+fn popout_rect(pinned: bool) -> Rect {
+    let at = PIN.0 + 2.0 + link_width(if pinned { "Pinned" } else { "Pin" }) + LINK_GAP;
+    (at - 2.0, PIN.1, link_width("Pop out").ceil() + 4.0, PIN.3)
+}
 
 /// The choices in the session list: (session id, label).
 fn choices(s: &State) -> Vec<(String, String)> {
@@ -637,7 +679,7 @@ fn mark(c: &Canvas, kind: &str, x: f32, cy: f32, colour: u32) {
             c.line((x + 3.0, cy - 9.0), (x + 19.0, cy + 9.0), 4.0, colour);
             c.line((x + 19.0, cy - 9.0), (x + 3.0, cy + 9.0), 4.0, colour);
         }
-        "unsure" => c.text_mid((x + 11.0, cy + 1.0), "?", 28.0, colour, gdi::Face::Bold),
+        "unsure" => c.text_mid((x + 11.0, cy + 3.0), "?", 28.0, colour, gdi::Face::Bold),
         "ended" => c.block(x + 3.0, cy - 8.0, 16.0, 16.0, colour),
         _ => c.frame_t(x + 3.0, cy - 8.0, 16.0, 16.0, 2.0, colour),
     }
@@ -672,6 +714,19 @@ fn link(c: &Canvas, x: f32, cy: f32, words: &str, over: bool, right: bool) {
 /// A lowercase bold label that heads a section.
 fn label(c: &Canvas, y: f32, words: &str, colour: u32) {
     c.text_in((24.0, y), words, 13.0, colour, gdi::Face::Bold);
+}
+
+/// A track dotted with a fixed pattern (2px squares, a third of the cells filled): a still way to say "working".
+fn dotted(c: &Canvas, x: f32, y: f32, width: f32, thick: f32, colour: u32) {
+    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let (cols, rows) = ((width / 2.0) as usize, (thick / 2.0) as usize);
+    for row in 0..rows {
+        for col in 0..cols {
+            if BAYER[row % 4][col % 4] < 6 {
+                c.block(x + col as f32 * 2.0, y + row as f32 * 2.0, 2.0, 2.0, colour);
+            }
+        }
+    }
 }
 
 /// A thin flat bar: a track and a fill from the left.
@@ -815,7 +870,7 @@ fn frame(c: &Canvas, s: &State) {
         false,
     );
     let pop_over = hovered(s, Control::PopOut);
-    link(c, POPOUT.0 + 2.0, 120.0, "Pop out", pop_over, false);
+    link(c, popout_rect(s.pinned).0 + 2.0, 120.0, "Pop out", pop_over, false);
     for (index, (label, _, _)) in BUTTONS.iter().enumerate() {
         let label = *label;
         let r = button_rect(index);
@@ -1275,7 +1330,9 @@ fn main_page(c: &Canvas, s: &State) {
         _ => (p.mute, "Idle"),
     };
     // The verdict: its mark, the word in its colour, then the step, a bar and the times.  Never colour alone.
-    mark(c, if s.online { state } else { "" }, 24.0, top + 23.0, tone);
+    // The verdict word is drawn with its text cell centred on top+23, which puts the middle of its capitals 3px higher:
+    // the mark is centred there, on the capitals, so it does not look low beside the word.
+    mark(c, if s.online { state } else { "" }, 24.0, top + 20.0, tone);
     c.text_in((61.0, top + 23.0), title, 32.0, tone, Face::Head);
     let steps = run["steps"]
         .as_array()
@@ -1327,7 +1384,15 @@ fn main_page(c: &Canvas, s: &State) {
             .as_f64()
             .map(|at| format!("Finished {} \u{b7} ", clock(at + elapsed)))
             .unwrap_or_default();
-        (head, format!("{when}took {}", dur(elapsed)))
+        // The tests' final count belongs to the result: how many passed and how many failed.
+        let ran = run["tests"]["done"].as_u64().unwrap_or(0);
+        let failed = run["tests"]["failed"].as_u64().unwrap_or(0);
+        let counts = if ran > 0 || failed > 0 {
+            format!(" \u{b7} {} passed, {failed} failed", ran.max(failed) - failed)
+        } else {
+            String::new()
+        };
+        (head, format!("{when}took {}{counts}", dur(elapsed)))
     };
     c.text_in(
         (24.0, top + 56.0),
@@ -1363,22 +1428,24 @@ fn main_page(c: &Canvas, s: &State) {
     // Nothing is drawn as a bar when Spine is not running: a full grey bar looked like a result.
     if s.online {
         if state == "running" && unknown(run) && percent <= 0.0 {
-            // Nothing to measure against: a block travels, saying "working" without claiming a figure.
-            let at = if gdi::motion() {
-                (std::time::SystemTime::now()
+            // Nothing to measure against: a block travels, saying "working" without claiming a figure.  With Windows
+            // set to reduce animation nothing may travel, and a block parked at one spot would read as "30% done":
+            // the whole track is dotted instead, which has no position and so claims nothing.
+            let width = w - 48.0;
+            c.block(24.0, top + 69.0, width, 8.0, p.track);
+            if gdi::motion() {
+                let at = (std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis())
                     % 1600) as f32
-                    / 1600.0
+                    / 1600.0;
+                let from = at * (width + 90.0) - 90.0;
+                let (left, right) = (from.max(0.0), (from + 90.0).min(width));
+                if right - left > 4.0 {
+                    c.block(24.0 + left, top + 69.0, right - left, 8.0, tone);
+                }
             } else {
-                0.3
-            };
-            let width = w - 48.0;
-            c.block(24.0, top + 69.0, width, 8.0, p.track);
-            let from = at * (width + 90.0) - 90.0;
-            let (left, right) = (from.max(0.0), (from + 90.0).min(width));
-            if right - left > 4.0 {
-                c.block(24.0 + left, top + 69.0, right - left, 8.0, tone);
+                dotted(c, 24.0, top + 69.0, width, 8.0, tone);
             }
         } else {
             bar(c, 24.0, top + 73.0, w - 48.0, 8.0, percent, tone);
@@ -1975,6 +2042,7 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
                     && run["percent"].as_f64().unwrap_or(0.0) <= 0.0
                     && gdi::motion()
             });
+            with_state(|s| dump_controls(s));
             let busy = with_state(|s| {
                 if s.hold.is_some_and(|at| at.elapsed().as_millis() >= HOLD_MS) {
                     finish_hold(s);
@@ -2427,20 +2495,87 @@ mod tests {
                 .any(|&(_, _, width)| c.measure(label, 12.5, gdi::Face::Bold) + 16.0 <= width);
             assert!(fitting, "{label} fits no button");
         }
-        for (label, slot) in [("Pinned", PIN), ("Pin", PIN), ("Pop out", POPOUT)] {
-            let width = c.measure(label, 12.5, gdi::Face::Body);
-            assert!(
-                width + 2.0 <= slot.2,
-                "{label} ({width:.0}px) does not fit its place ({}px)",
-                slot.2
-            );
+        for pinned in [false, true] {
+            let (pin, pop) = (pin_rect(pinned), popout_rect(pinned));
+            for (label, slot) in [
+                (if pinned { "Pinned" } else { "Pin" }, pin),
+                ("Pop out", pop),
+            ] {
+                let width = c.measure(label, 12.5, gdi::Face::Body);
+                assert!(
+                    width + 2.0 <= slot.2,
+                    "{label} ({width:.0}px) does not fit its place ({}px)",
+                    slot.2
+                );
+            }
+            assert!(pin.0 + pin.2 <= pop.0, "Pin runs into Pop out when pinned={pinned}");
         }
-        // Pin and Pop out never touch, in any state.
-        let pinned = c.measure("Pinned", 12.5, gdi::Face::Body);
-        assert!(
-            PIN.0 + 2.0 + pinned + 8.0 <= POPOUT.0 + 2.0,
-            "Pinned runs into Pop out"
-        );
+    }
+
+    /// The mark beside the verdict word ("Building", "Passed", ...) is centred on the word's capital letters, in every
+    /// state, in light and dark.  Measured on the drawn pixels, not from the numbers the drawing code uses.
+    #[test]
+    fn the_mark_is_centred_on_the_verdict_word() {
+        let _ = gdi::start();
+        let mut bad = vec![];
+        for theme in ["light", "dark"] {
+            gdi::set_theme(theme);
+            let p = gdi::pal();
+            for state_name in ["running", "passed", "stopped", "unsure", "ended", ""] {
+                let view = if state_name.is_empty() {
+                    json!({})
+                } else {
+                    json!({"run": {"state": state_name, "steps": [{"name": "a", "state": "done"}], "elapsed": 5.0, "percent": 40.0,
+                                   "errors": {"context": [], "all": []}, "failed_tests": [], "details": {}, "slow": {}}})
+                };
+                let c = Canvas::recording(W, H, 1.0);
+                draw(&c, &state(view, 0, false, false, ""));
+                let (top, bottom) = (TOP as i32 + 5, TOP as i32 + 50);
+                let rows = |x: i32, w: i32| c.ink_per_row((x, top, w, bottom - top), (W, H), p.bg);
+                let (mark, word) = (rows(20, 36), rows(61, 200));
+                let used: Vec<usize> = mark.iter().enumerate().filter(|x| *x.1 > 0).map(|x| x.0).collect();
+                let mx = *word.iter().max().unwrap_or(&1) as f32;
+                let first = word.iter().position(|&v| v > 0);
+                let last = word.iter().rposition(|&v| v as f32 >= 0.4 * mx);
+                let (Some(first), Some(last), Some(a), Some(z)) = (first, last, used.first(), used.last()) else {
+                    bad.push(format!("{theme} {state_name:?}: no mark or word drawn"));
+                    continue;
+                };
+                let word_mid = (first + last + 1) as f32 / 2.0;
+                let mark_mid = (a + z + 1) as f32 / 2.0;
+                println!("{theme} {state_name:?}: mark {a}..{z} (middle {mark_mid}), capitals {first}..{last} (middle {word_mid})");
+                if (mark_mid - word_mid).abs() > 1.5 {
+                    bad.push(format!("{theme} {state_name:?}: the mark is {:+.1}px from the middle of the word's capitals", mark_mid - word_mid));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Pin and Pop out sit the same distance apart as the links at the top, whether Pin reads "Pin" or "Pinned".
+    #[test]
+    fn pin_and_pop_out_are_spaced_like_the_top_links() {
+        let _ = gdi::start();
+        gdi::set_theme("dark");
+        let gaps = |pinned: bool| -> (f32, f32, f32) {
+            let c = Canvas::recording(W, H, 1.0);
+            draw(&c, &state(json!({}), 0, false, pinned, ""));
+            let t = c.texts();
+            let at = |words: &str| t.iter().find(|x| x.words == words).unwrap_or_else(|| panic!("{words} not drawn"));
+            let pin = at(if pinned { "Pinned" } else { "Pin" });
+            (
+                at("Pop out").x0 - pin.x1,
+                at("Auto").x0 - at("Light mode").x1,
+                at("Open page").x0 - at("Auto").x1,
+            )
+        };
+        for pinned in [false, true] {
+            let (pop, mode_to_auto, auto_to_page) = gaps(pinned);
+            println!("pinned={pinned}: Pin to Pop out {pop:.1}px, top links {mode_to_auto:.1}px and {auto_to_page:.1}px");
+            for top in [mode_to_auto, auto_to_page] {
+                assert!((pop - top).abs() <= 2.5, "Pin to Pop out is {pop:.1}px, the top links {top:.1}px (pinned={pinned})");
+            }
+        }
     }
 
     /// Presses and hovers at the left edge, middle and right edge of every control, at three display scalings: each
