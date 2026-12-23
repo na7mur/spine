@@ -37,6 +37,13 @@ def version_of(path):
         return (0, 0)
 
 
+def full_version(path):
+    try:
+        return tuple(int(n) for n in subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=30).stdout.strip().split("."))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return (0, 0, 0)
+
+
 # A connector of 0.8.0 or later leaves a Spine that was stopped on purpose stopped, like this version's; only an older
 # one starts it again by itself.  So against 0.8.0 and later the stop marker is cleared, as the installer's start does.
 KEEPS_STOPPED = SAME or version_of(OLD) >= (0, 8)
@@ -89,6 +96,21 @@ def ask(mcp, number, method, params=None):
     return json.loads(line)["result"] if line else {}
 
 
+def send(mcp, number, method, params=None):
+    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params or {}}) + "\n")
+    mcp.stdin.flush()
+
+
+def read_answer(mcp, within):
+    """The next line the connector writes, or None when it says nothing in `within` seconds."""
+    import threading
+    box = []
+    reader = threading.Thread(target=lambda: box.append(mcp.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(within)
+    return json.loads(box[0]) if box and box[0] else None
+
+
 def answers(mcp, number):
     result = ask(mcp, number, "tools/call", {"name": "build_status", "arguments": {}})
     return mcp.poll() is None and result.get("isError") is False
@@ -123,9 +145,29 @@ try:
     check(answers(mcp, 2), "the connector answers before the update")
     version = subprocess.run([str(NEW), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
 
+    # A wait is pending while Spine is replaced: the connector must answer it afterwards, not hang or die.
+    send(mcp, 20, "tools/call", {"name": "wait_for_first_error", "arguments": {"minutes": 0.25}})
+    time.sleep(1)
     update(1)
     check(start(), "update 1: the new monitor started")
+    late = read_answer(mcp, 60)
+    check(late is not None and late.get("id") == 20 and "result" in late, "update 1: the wait that was pending during the update was answered")
     check(answers(mcp, 3), "update 1: the same connector still answers")
+
+    # A connector of this version answers a status question and a stop while a wait is pending; an older one answers
+    # one call at a time, so it is only asked to survive.
+    if SAME or full_version(OLD) >= (0, 9, 2):
+        send(mcp, 30, "tools/call", {"name": "wait_for_first_error", "arguments": {"minutes": 0.5}})
+        time.sleep(1)
+        began = time.time()
+        send(mcp, 31, "tools/call", {"name": "service", "arguments": {"action": "status"}})
+        quick = read_answer(mcp, 15)
+        check(quick is not None and quick.get("id") == 31 and time.time() - began < 6, "a status question is answered while a wait is pending")
+        send(mcp, 32, "tools/call", {"name": "run_stop", "arguments": {"run": "0123456789abcdef"}})
+        quick = read_answer(mcp, 15)
+        check(quick is not None and quick.get("id") == 32 and time.time() - began < 8, "and so is a stop")
+        rest = read_answer(mcp, 60)
+        check(rest is not None and rest.get("id") == 30, "and then the wait itself ends")
 
     update(2)                                   # the connector's file is now a copy moved aside last time
     # Nothing is running: the old connector must start the new program, not the copy it runs from.
