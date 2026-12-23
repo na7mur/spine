@@ -25,8 +25,8 @@ fn main() {
         .join("spine.ico");
     println!("cargo:rerun-if-changed=assets/spine.ico");
     let script = r#"1 VERSIONINFO
-FILEVERSION 0,9,2,0
-PRODUCTVERSION 0,9,2,0
+FILEVERSION 0,9,3,0
+PRODUCTVERSION 0,9,3,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
