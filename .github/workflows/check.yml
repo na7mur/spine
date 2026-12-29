@@ -118,6 +118,9 @@ jobs:
           RUN: ${{ matrix.run }}
           SPINE_THROWAWAY_PC: "1"
         run: |
+          # GitHub's screen is 1024 by 768, too small for Spine's windows to sit where the tests put them.
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Get-DisplayResolution
           python -m pip install -q pytest==9.2.0 pytest-xdist==3.9.0
           if ($LASTEXITCODE) { exit 1 }
           $bad = @()
