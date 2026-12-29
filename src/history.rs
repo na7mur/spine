@@ -344,6 +344,8 @@ mod tests {
         }
     }
 
+    // Windows keeps other programs out of an open file; elsewhere there is nothing to test.
+    #[cfg(windows)]
     #[test]
     fn a_damaged_file_that_cannot_be_moved_is_not_written_over() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -374,6 +376,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Windows keeps other programs out of an open file; elsewhere there is nothing to test.
+    #[cfg(windows)]
     #[test]
     fn a_file_another_program_holds_is_not_overwritten() {
         use std::os::windows::fs::OpenOptionsExt;
