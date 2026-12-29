@@ -185,7 +185,7 @@ def main():
     check(err and said["error"] == "folder_not_allowed" and "hint" in said, "a folder nobody allowed is refused, with what to do")
     check(str(PROJ) not in json.dumps(said), "the refusal does not echo the path")
     check("Allowed" in cli("--allow", str(PROJ)), "the person allows the folder from the command line")
-    check(str(PROJ) in cli("--allowed"), "--allowed lists it")
+    check(str(PROJ.resolve()) in cli("--allowed"), "--allowed lists it")
     said, err = c.call("run_start", folder=str(PROJ), profile="full", window=False)
     check(err and said["error"] == "untrusted_profile", "a rule file nobody trusted does not run")
     python_check("trust", "--in", str(PROJ))

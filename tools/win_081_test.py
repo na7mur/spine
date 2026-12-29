@@ -7,6 +7,7 @@ SPINE_PORT=0, logs with the same name, error files, a receipt followed by silenc
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -141,7 +142,8 @@ def main():
             if not found:
                 return None
             view = get("/view?run=" + urllib.parse.quote(found[0]["id"]))["run"]
-            return view["details"]["summaries"], view["failed_tests"]
+            # Each log is a run of its own, so the time it took is not part of the comparison.
+            return [re.sub(r" in [0-9.]+s", "", s) for s in view["details"]["summaries"]], view["failed_tests"]
 
         for name, test, want in names:
             head = (data / "runs" / f"{name}.log").read_bytes()[:2]
