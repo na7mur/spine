@@ -1,7 +1,8 @@
 // Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
-//! `spine-side`: what `spine-read` says about one finished log, plus what the side build's readers add.
-//! It reads files and prints.  It starts nothing, listens on nothing and never opens Spine's own data.
+//! `spine-side`: what the side build's readers find in one finished log.  It gives no verdict of its own.
+//! It reads files and prints, and keeps one list of its own (`needs.json`).  It starts nothing, listens on
+//! nothing and never opens Spine's own data.
 
 #![forbid(unsafe_code)]
 
@@ -12,12 +13,12 @@ use spine_side::{apply, nobody_knew, note_need, read_all, readers, Log};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-spine-side read LOG              the monitor's answer for a finished check.py log, with a `side` part (JSON)
+spine-side read LOG              what the readers found in a finished check.py log (JSON); never a verdict
 spine-side text LOG              only what the readers found, as a few lines
 spine-side list                  the readers this build has
 spine-side needs                 tools whose failures nobody could read yet: what to write a reader for
 spine-side new NAME              start a reader: src/readers/NAME.rs and fixtures/NAME/
-spine-side keep LOG NAME CASE    copy a log into fixtures/NAME/CASE.log, home folders and user names taken out";
+spine-side keep LOG NAME CASE    copy a made-up project's log into fixtures/NAME/CASE.log, folders taken out";
 
 /// The folder this program was built from: where readers, fixtures and the list of needs live.
 fn home() -> PathBuf {
@@ -71,8 +72,10 @@ fn read(path: &Path) -> i32 {
             );
         }
     }
+    // Only the readers' part goes out.  The monitor's own answer was read to see whether anybody knew the
+    // failure, and is not passed on: a verdict comes from Spine or spine-read, never from this build.
     apply(&mut view, &readings);
-    println!("{view}");
+    println!("{}", view["side"]);
     i32::from(run.state == State::Running)
 }
 
@@ -197,7 +200,15 @@ fn scrubbed(text: &str) -> String {
             continue;
         }
         let line = windows.replace_all(line, "${1}someone${2}");
-        kept.push_str(&homes.replace_all(&line, "${1}someone"));
+        let line = homes.replace_all(&line, "${1}someone");
+        // Then every full path loses its folders, whatever drive or place it is on: only the file's name stays.
+        let line =
+            spine_side::re!(r#"(?i)\b[a-z]:\\+(?:[^\\/:"'<>|\r\n]+\\+)*"#).replace_all(&line, "");
+        let line =
+            spine_side::re!(r#"(?i)\b[a-z]:/+(?:[^\\/\s:"'<>|]+/+)*"#).replace_all(&line, "");
+        let line =
+            spine_side::re!(r#"(^|[\s"'(=\[,])/(?:[^/\s:"'()]+/)*"#).replace_all(&line, "$1");
+        kept.push_str(&line);
         kept.push('\n');
     }
     monitor_core::text::hide_secrets(&kept)
@@ -235,8 +246,9 @@ fn keep(log: &Path, name: &str, case: &str) -> i32 {
         fail("could not write there");
     }
     println!("{}", folder.join(format!("{case}.log")).display());
-    println!("Read it before it is committed: home folders, user names and secrets were taken out, but a project's");
-    println!("own names were not. This repository is public.");
+    println!("Only a log of a made-up project belongs here: this repository is public. Folders, user names and");
+    println!("secrets were taken out, but file names, test names, quoted source and your hidden words were not.");
+    println!("Read every line before it is committed.");
     0
 }
 
@@ -275,8 +287,12 @@ mod tests {
         let kept = scrubbed(concat!(
             "[check] pid 4\n[check] session abc\n",
             r"C:\Users\Real Name\code\x.go:3: bad",
-            "\ncd /home/real && make\n/Users/real/x.js\nAPI_TOKEN=abcdefgh12345678\n"
+            "\ncd /home/real && make\n/Users/real/x.js\nAPI_TOKEN=abcdefgh12345678\n",
+            "at f (/srv/secret-project/src/a.js:2:4) and D:\\Work\\Secret Project\\b.c(3) but src/rel.js and https://example.com/a/b stay\n"
         ));
-        assert_eq!(kept, "C:\\Users\\someone\\code\\x.go:3: bad\ncd /home/someone && make\n/Users/someone/x.js\nAPI_TOKEN=<secret>\n");
+        assert_eq!(
+            kept,
+            "x.go:3: bad\ncd someone && make\nx.js\nAPI_TOKEN=<secret>\nat f (a.js:2:4) and b.c(3) but src/rel.js and https://example.com/a/b stay\n"
+        );
     }
 }

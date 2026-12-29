@@ -15,7 +15,8 @@ cargo build --release --manifest-path side/Cargo.toml
 ```
 
 That is all it takes (about 20 seconds the first time). `check.py` finds `side/target/release/spine-side` by
-itself, or the program named in `SPINE_SIDE`. `SPINE_SIDE=off` leaves it out.
+itself, or the program named in `SPINE_SIDE`. `SPINE_SIDE=off` leaves it out. Where no Spine is running, build
+`spine-read` too (`cargo build --release --bin spine-read`): the verdict is its job, not the side build's.
 
 ## What it changes
 
@@ -52,9 +53,14 @@ careful:
 - **It cannot turn a failure into a pass.** A reader's answer has no way to say "passed". It can name failures
   or raise a doubt, so the only verdict it can change is a pass, and only to "not proven". The exit code and
   Spine's own judgement always stand.
-- **It only reads and prints.** It starts no program, opens no network connection, and never touches Spine's own
-  data: not the list of folders Claude may run in, not the key that lets a program start a run, not the history.
-  `tests/limits.rs` fails if a file tries, and it may use no library beyond the two Spine already uses.
+- **It gives no verdict.** `check.py` takes the verdict from the exit code, the running Spine or `spine-read`,
+  and from the side build only the names and a reason against a pass. A side build that is old, or was changed,
+  cannot make anything pass.
+- **It only reads and prints**, and keeps one list of its own (`needs.json`, below). It starts no program, opens
+  no network connection, and never touches Spine's own data: not the list of folders Claude may run in, not
+  the key that lets a program start a run, not the history. A reader may not name the standard library at all.
+  `tests/limits.rs` checks this on every test run, and no library beyond the two Spine already uses is allowed.
+  That test catches slips, not intent: a change to the side build still gets read before it is merged.
 - **A broken reader costs only its own answer.** If one crashes on a log, it is left out and named; the verdict
   is given without it.
 - **Passwords, keys and tokens are hidden** by Spine's own filter before anything is printed.
@@ -64,12 +70,12 @@ careful:
 
 | | |
 | --- | --- |
-| `spine-side read LOG` | The monitor's answer for one finished `check.py` log, with a `side` part. JSON. |
+| `spine-side read LOG` | What the readers found in one finished `check.py` log, as JSON. Never a verdict. |
 | `spine-side text LOG` | Only what the readers found, as a few lines. |
 | `spine-side list` | The readers this build has. |
 | `spine-side needs` | Tools whose failures nobody could read yet, most often first. |
 | `spine-side new NAME` | Starts a reader: `src/readers/NAME.rs` and `fixtures/NAME/`. |
-| `spine-side keep LOG NAME CASE` | Copies a log into `fixtures/NAME/CASE.log`, home folders, user names and secrets taken out. |
+| `spine-side keep LOG NAME CASE` | Copies a made-up project's log into `fixtures/NAME/CASE.log`, with folders, user names and secrets taken out. |
 
 ## How it adapts
 
@@ -81,9 +87,10 @@ file is never committed). `spine-side needs` is then the list of what to write n
 
 1. `spine-side new gradle` writes `src/readers/gradle.rs` from a template. Nothing else needs to change: every
    file in that folder is a reader.
-2. Run the tool for real, once failing and once passing, through `check.py run`, and keep both logs:
-   `spine-side keep <log> gradle fail` and `... gradle pass`. **Read them before committing: this repository is
-   public.** Use a made-up project when you can.
+2. Make a small made-up project, run the tool on it for real, once failing and once passing, through
+   `check.py run`, and keep both logs: `spine-side keep <log> gradle fail` and `... gradle pass`. **Only made-up
+   projects: this repository is public**, and `keep` cannot know which file names, test names or quoted lines
+   are private. Read both files before committing.
 3. Write the reader. Three rules:
    - Answer `None` unless a line only this tool writes is there. Another reader may know the log better.
    - Never guess. A line that might be something else is left alone.

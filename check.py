@@ -399,18 +399,18 @@ def side_build() -> "Path | None":
 
 
 def from_side(log: Path) -> dict | None:
-    """What the side build makes of the finished log: the monitor's answer with a `side` part.  It can name failures
-    and take a pass back; nothing it says can turn a failure into a pass.  Its trouble is never the run's."""
+    """What the side build's readers found in the finished log: failures by name, and any reason a pass is not
+    proven.  Never a verdict: that comes from the exit code, the monitor or `spine-read` alone, so a side build that
+    is old or was changed cannot turn anything into a pass.  Its trouble is never the run's."""
     exe = side_build()
     if not exe:
         return None
     try:
         said = subprocess.run([str(exe), "read", str(log)], capture_output=True, timeout=30, creationflags=NO_WINDOW).stdout
-        view = json.loads(said.decode("utf-8", "replace"))
+        found = json.loads(said.decode("utf-8", "replace"))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    good = isinstance(view, dict) and view.get("state") in ("passed", "stopped", "unsure", "ended")
-    return view if good and isinstance(view.get("side"), dict) else None
+    return found if isinstance(found, dict) and isinstance(found.get("lines"), list) else None
 
 
 def tree_state(folder: str) -> str:
@@ -1180,11 +1180,10 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         pass                                        # Spine's own trouble never changes how the command ended
     steps, failures = reached(log)
     # Asked before anything is recorded: the monitor reads more than this script does.
-    seen = {} if stopped else from_monitor(log.name) or {}
-    extra = {} if stopped else from_side(log) or {}
-    seen = seen or extra or ({} if stopped else from_reader(log) or {})
-    side = extra.get("side") or {}
-    named = [line[:400] for line in side["lines"] if isinstance(line, str)][:12] if isinstance(side.get("lines"), list) else []
+    seen = {} if stopped else from_monitor(log.name) or from_reader(log) or {}
+    # The side build adds names and can take a pass back.  The verdict above is never taken from it.
+    side = {} if stopped else from_side(log) or {}
+    named = [line[:400] for line in side.get("lines", []) if isinstance(line, str)][:12]
     if not code and not unproven and seen.get("state") in ("unsure", "stopped", "ended"):
         wrong = unproven = str(seen.get("diagnosis", {}).get("why") or side.get("against_a_pass")
                                or "The monitor saw a failure in the output.")

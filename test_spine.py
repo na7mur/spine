@@ -1029,9 +1029,8 @@ class SideBuild(unittest.TestCase):
         return result, out.getvalue()
 
     def test_what_a_reader_named_is_shown_instead_of_the_end_of_the_output(self):
-        check.from_side = lambda log: {
-            "state": "stopped", "diagnosis": {"why": "A step stopped.", "next": "Read on.", "lines": []},
-            "side": {"lines": ["jest: 1 failed of 5", "  cart adds (cart.test.js:3): expected 3, received 4"]}}
+        check.from_reader = lambda log: {"state": "stopped", "diagnosis": {"why": "A step stopped.", "next": "Read on.", "lines": []}}
+        check.from_side = lambda log: {"lines": ["jest: 1 failed of 5", "  cart adds (cart.test.js:3): expected 3, received 4"]}
         result, text = self.said("print('a long tail nobody needs'); raise SystemExit(1)", "named")
         self.assertEqual(result, 1)
         self.assertIn("WHY: A step stopped.\nNEXT: Read on.\njest: 1 failed of 5\n"
@@ -1039,8 +1038,7 @@ class SideBuild(unittest.TestCase):
         self.assertNotIn("a long tail nobody needs", text)
 
     def test_a_reader_takes_a_pass_back(self):
-        check.from_side = lambda log: {"state": "unsure", "side": {
-            "against_a_pass": "The output of jest shows 1 failed test(s).", "lines": ["jest: 1 failed"]}}
+        check.from_side = lambda log: {"against_a_pass": "The output of jest shows 1 failed test(s).", "lines": ["jest: 1 failed"]}
         result, text = self.said("print('fine')", "vetoed")
         self.assertEqual(result, 2)
         self.assertIn("NOT A PASS: The output of jest shows 1 failed test(s).\njest: 1 failed", text)
@@ -1050,15 +1048,26 @@ class SideBuild(unittest.TestCase):
         self.assertEqual(result, 2)
 
     def test_nothing_it_says_turns_a_failure_into_a_pass(self):
-        check.from_side = lambda log: {"state": "passed", "side": {"against_a_pass": None, "lines": [], "failures": 0}}
+        # A side build that was changed, or is simply old, and answers "passed" in every way it can think of.
+        check.from_side = lambda log: {"state": "passed", "against_a_pass": None, "lines": [], "failures": 0,
+                                       "side": {"state": "passed"}, "diagnosis": {"why": "", "next": "", "lines": []}}
         result, text = self.said("print('the only clue'); raise SystemExit(3)", "failed")
         self.assertEqual(result, 1)
         self.assertIn("exit 3", text)
         self.assertIn("the only clue", text)
-        check.from_monitor = lambda name: {"state": "unsure", "diagnosis": {"why": "No tests ran."}}
+        # With no monitor, the verdict is spine-read's, never the side build's.
+        check.from_reader = lambda log: {"state": "unsure", "diagnosis": {"why": "No tests ran."}}
         result, text = self.said("print(1)", "doubted")
         self.assertEqual(result, 2)
         self.assertIn("NOT A PASS: No tests ran.", text)
+        check.from_reader = lambda log: None
+        check.from_monitor = lambda name: {"state": "unsure", "diagnosis": {"why": "No tests ran."}}
+        result, text = self.said("print(1)", "doubted-too")
+        self.assertEqual(result, 2)
+        # And the Python check of the output itself stands whatever it says.
+        check.from_monitor = lambda name: None
+        result, text = self.said("print('collected 3 items'); print('1 passed in 0.1s')", "short")
+        self.assertEqual(result, 2)
 
     def test_a_side_build_that_is_missing_or_broken_changes_nothing(self):
         log = Path(self.folder) / "x.log"
@@ -1068,8 +1077,7 @@ class SideBuild(unittest.TestCase):
         self.assertIsNone(check.from_side(log))
         check.side_build = lambda: Path(sys.executable)     # a program that does not answer as the side build does
         self.assertIsNone(check.from_side(log))
-        for odd in ({"state": "passed", "side": {"lines": "not a list", "against_a_pass": ""}},
-                    {"state": "passed", "side": {"lines": [7, None]}}):
+        for odd in ({"lines": "not a list", "against_a_pass": ""}, {"lines": [7, None]}, {"side": {"lines": ["x"]}}):
             check.from_side = lambda log, odd=odd: odd
             result, text = self.said("print('ok')", "odd")
             self.assertEqual(result, 0)

@@ -42,18 +42,10 @@ const NEVER: &[&str] = &[
     "monitor_core::gdi",
 ];
 
-/// A reader gets text and gives a finding.  It has no business with files, the environment, time or threads.
-const NEVER_IN_A_READER: &[&str] = &[
-    "std::fs",
-    "std::env",
-    "std::io",
-    "std::process",
-    "std::thread",
-    "std::time",
-    "include",
-    "monitor_core",
-    "static mut",
-];
+/// A reader gets text and gives a finding.  It has no business with files, the environment, time or threads,
+/// so it may not name the standard library at all, bring in anything but this crate's own types, or spell a
+/// word in a way that hides it.
+const NEVER_IN_A_READER: &str = r"\b(?:std|core|alloc|extern|include\w*|macro_rules|unsafe|monitor_core|env|fs|static\s+mut|mod|concat\w*|stringify)\b|\\u\{|\\x[0-9a-fA-F]|#!?\[";
 
 #[test]
 fn the_side_build_only_reads_and_prints() {
@@ -61,20 +53,27 @@ fn the_side_build_only_reads_and_prints() {
     let mut files = vec![here.join("build.rs")];
     sources(&here.join("src"), &mut files);
     let mut wrong = vec![];
+    let never = regex::Regex::new(NEVER_IN_A_READER).unwrap();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
-        let reader = file.parent().is_some_and(|p| p.ends_with("readers"));
-        let lists: &[&[&str]] = if reader {
-            &[NEVER, NEVER_IN_A_READER]
-        } else {
-            &[NEVER]
-        };
-        for word in lists.iter().flat_map(|l| l.iter()) {
-            if text.contains(word) {
-                wrong.push(format!(
-                    "{} has {word:?}",
-                    file.strip_prefix(here).unwrap().display()
-                ));
+        let name = file.strip_prefix(here).unwrap().display().to_string();
+        for word in NEVER.iter().filter(|word| text.contains(**word)) {
+            wrong.push(format!("{name} has {word:?}"));
+        }
+        if file.parent().is_some_and(|p| p.ends_with("readers")) {
+            // Comments may use plain words; code may not.
+            for (number, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                if let Some(found) = never.find(code) {
+                    wrong.push(format!("{name}:{} has {:?}", number + 1, found.as_str()));
+                }
+                let starts = code.trim_start();
+                if starts.starts_with("use ") && !starts.starts_with("use crate::{") {
+                    wrong.push(format!(
+                        "{name}:{} brings in something that is not this crate's",
+                        number + 1
+                    ));
+                }
             }
         }
         if !text.starts_with(
