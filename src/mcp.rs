@@ -77,6 +77,29 @@ fn scrub(text: &str, hidden: &[String]) -> String {
     monitor_core::text::clean_names(&out)
 }
 
+/// What goes with the command only the user may run.
+fn allow_hint(command: &str) -> String {
+    format!("Only the user can allow this, once. Give them this exact command to run in PowerShell, and do not run it yourself: {command}")
+}
+
+/// A driving tool's answer, scrubbed like every other, except the one line that has to work when pasted: the
+/// `spine --allow ...` command, and the hint that repeats it.  That command names only the folder the caller itself
+/// asked to run in (and the project it belongs to), with the user's profile written as `$env:USERPROFILE`, so it
+/// tells the caller nothing new; with its folder scrubbed away it could not be run at all.  It is put back only when
+/// it is that command and nothing else.
+fn scrub_answer(said: Value, hidden: &[String]) -> Value {
+    let command = said["command_for_the_user"]
+        .as_str()
+        .filter(|c| c.starts_with("spine --allow ") && !c.contains(['\n', '\r']))
+        .map(str::to_string);
+    let mut out = scrub_all(said, hidden);
+    if let Some(command) = command {
+        out["hint"] = json!(allow_hint(&command));
+        out["command_for_the_user"] = json!(command);
+    }
+    out
+}
+
 /// Every string about to be returned, keys too.
 fn scrub_all(value: Value, hidden: &[String]) -> Value {
     match value {
@@ -289,7 +312,9 @@ fn plan(folder: &Path) -> Result<Value, String> {
         }
         tests.extend(found);
     }
-    tests.dedup();
+    // The same one can come from files that are not neighbours in the list.
+    let mut seen = std::collections::HashSet::new();
+    tests.retain(|x| seen.insert(x.clone()));
     if !tests.is_empty() {
         let quoted: Vec<String> = tests.iter().map(|t| format!("\"{t}\"")).collect();
         commands.push(format!(
@@ -300,7 +325,9 @@ fn plan(folder: &Path) -> Result<Value, String> {
     if let (false, Some(full)) = (uncovered.is_empty(), config["full"].as_str()) {
         commands = vec![full.to_string()];
     }
-    commands.dedup();
+    // The same one can come from files that are not neighbours in the list.
+    let mut seen = std::collections::HashSet::new();
+    commands.retain(|x| seen.insert(x.clone()));
     uncovered.truncate(20);
     Ok(json!({"commands": commands, "not_covered": uncovered}))
 }
@@ -795,7 +822,7 @@ impl Mcp {
                     let said = self.control(name, &params["arguments"]);
                     let failed = said["ok"] == false;
                     return Some(answer(
-                        scrub_all(said, &hide_words(&self.data)).to_string(),
+                        scrub_answer(said, &hide_words(&self.data)).to_string(),
                         failed,
                     ));
                 }
@@ -1045,6 +1072,42 @@ fn said_panic() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_allow_command_reaches_the_user_whole_and_nothing_else_escapes_the_scrub() {
+        use super::{scrub_all, scrub_answer};
+        use serde_json::json;
+        let command =
+            r#"spine --allow "$env:USERPROFILE\code\my app" --worktrees "D:\work trees\app""#;
+        let said = json!({"ok": false, "error": "folder_not_allowed", "command_for_the_user": command,
+            "hint": format!("x {command}"), "log": r"C:\Users\someone\secret\run.log"});
+        // What used to arrive: the folder gone, so the command could not be run.
+        let before = scrub_all(said.clone(), &[]);
+        assert!(!before["command_for_the_user"]
+            .as_str()
+            .unwrap()
+            .contains("my app"));
+        let out = scrub_answer(said, &["app".to_string()]);
+        assert_eq!(out["command_for_the_user"], command);
+        assert!(out["hint"].as_str().unwrap().ends_with(command), "{out}");
+        assert_eq!(out["log"], "<path>");
+        // Only that command is let through: anything else under the same key is scrubbed like the rest.
+        for other in [
+            r"C:\Users\someone\notes.txt",
+            "spine --stop C:\\x\\y",
+            "spine --allow \"C:\\a\"\nC:\\b\\c",
+        ] {
+            let out = scrub_answer(json!({"command_for_the_user": other}), &[]);
+            assert!(
+                out["command_for_the_user"]
+                    .as_str()
+                    .unwrap()
+                    .contains("<path>"),
+                "{out}"
+            );
+            assert!(out.get("hint").is_none());
+        }
+    }
+
     #[test]
     fn test_counts_say_passed_and_failed() {
         use super::test_counts;
