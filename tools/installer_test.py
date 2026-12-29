@@ -79,23 +79,24 @@ def install_button():
     return found[0] if found else None
 
 
-def spine_processes():
-    """(number, whether Windows' redirection guard is on in it) for each process of the installed program."""
+def processes():
+    """(number, the program's whole path in small letters, whether Windows' redirection guard is on in it)."""
     ids, used = (wintypes.DWORD * 4096)(), wintypes.DWORD()
     ctypes.WinDLL("psapi").EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(used))
-    out = []
     for pid in ids[: used.value // 4]:
         handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
             continue
         name, size, flags = ctypes.create_unicode_buffer(520), wintypes.DWORD(520), wintypes.DWORD()
         kernel32.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, name, ctypes.byref(size))
-        if name.value.lower() == str(EXE).lower():
-            # 16: ProcessRedirectionTrustPolicy; its lowest bit says it is enforced.
-            known = kernel32.GetProcessMitigationPolicy(wintypes.HANDLE(handle), 16, ctypes.byref(flags), 4)
-            out.append((pid, bool(flags.value & 1) if known else None))
+        # 16: ProcessRedirectionTrustPolicy; its lowest bit says it is enforced.
+        known = kernel32.GetProcessMitigationPolicy(wintypes.HANDLE(handle), 16, ctypes.byref(flags), 4)
         kernel32.CloseHandle(wintypes.HANDLE(handle))
-    return out
+        yield pid, name.value.lower(), bool(flags.value & 1) if known else None
+
+
+def spine_processes():
+    return [(pid, guarded) for pid, name, guarded in processes() if name == str(EXE).lower()]
 
 
 def press_install(setup):
@@ -130,7 +131,8 @@ def remove():
     if not (APP / "unins000.exe").exists():
         return
     subprocess.run([str(APP / "unins000.exe"), *QUIET[:3]], timeout=120)
-    wait_for(lambda: not EXE.exists(), 60)
+    # The uninstaller goes on from a copy of itself (a .tmp): it must be done before anything is installed again.
+    wait_for(lambda: not EXE.exists() and not any(name.endswith(".tmp") for _, name, _ in processes()), 60)
 
 
 def main(new, old):
