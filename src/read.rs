@@ -2,7 +2,7 @@
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 //! `spine-read LOG` prints what the monitor makes of one finished `check.py` log, as the same JSON the monitor
 //! answers with, and ends.  No window, no port, nothing kept running: for a PC or a cloud machine where Spine
-//! itself is not there.  It builds on any system, because it uses only the parser.
+//! itself is not there.  It builds on any system, because it uses only the parser, and it writes nothing.
 
 use monitor_core::history::History;
 use monitor_core::run::{Run, State};
@@ -18,8 +18,9 @@ fn main() {
         eprintln!("spine-read: no such log");
         std::process::exit(2);
     }
-    // Earlier runs are only read, for the usual times: this never writes history.
-    let history = History::load(&log.with_file_name("..").join("history.json"), false);
+    // No history is opened: loading one can set a damaged file aside, and a monitor may be using it.  A finished
+    // run's verdict does not need the usual times.
+    let history = History::default();
     let mut run = Run::new(&log, None);
     // A finished log settles on the look after the one that read its last lines.
     for _ in 0..4 {

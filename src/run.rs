@@ -154,23 +154,54 @@ mod tests {
         // Node's runner writes TAP when its output is not a console, as under check.py.
         let tap = fed(&[
             "TAP version 13",
-            "# Subtest: fine",
-            "ok 1 - fine",
-            "# Subtest: broken",
-            "not ok 2 - broken",
+            "# Subtest: group",
+            "    # Subtest: inner fine",
+            "    ok 1 - inner fine",
+            "    # Subtest: inner broken",
+            "    not ok 2 - inner broken",
+            "      ---",
+            "      type: 'test'",
+            "      location: '/work/a.test.js:7:3'",
+            "      failureType: 'testCodeFailure'",
+            "      error: |-",
+            "        Expected values to be strictly equal:",
+            "        ",
+            "        1 !== 2",
+            "      code: 'ERR_ASSERTION'",
+            "      ...",
+            "    # Subtest: inner also broken",
+            "    not ok 3 - inner also broken",
+            "      ---",
+            "      location: 'C:\\work\\a.test.js:9:3'",
+            "      error: 'boom'",
+            "      ...",
+            "    1..3",
+            "not ok 1 - group",
             "  ---",
-            "  location: '/work/a.test.js:2:25'",
+            "  type: 'suite'",
+            "  location: '/work/a.test.js:5:1'",
+            "  failureType: 'subtestsFailed'",
+            "  error: '2 subtests failed'",
             "  ...",
-            "not ok 3 - later # SKIP not on this system",
+            "not ok 2 - later # SKIP not on this system",
+            "not ok 3 - plain",
             "1..3",
-            "# fail 1",
             "[check] exit 1",
-        ])
-        .diagnose()
-        .0;
+        ]);
+        let why = tap.diagnose().0;
         assert!(
-            tap.contains("1 test(s) failed") && tap.contains("First: broken"),
-            "{tap}"
+            why.contains("3 test(s) failed") && why.contains("First: inner broken (a.test.js:7)"),
+            "{why}"
+        );
+        let lines = tap.key_lines().join("\n");
+        assert!(
+            lines.contains("FAILED inner also broken (a.test.js:9)")
+                && lines.contains("FAILED plain")
+                && lines.contains("Expected values to be strictly equal:")
+                && lines.contains("boom")
+                && !lines.contains("group")
+                && !lines.contains("subtests failed"),
+            "{lines}"
         );
         let py = fed(&[
             "FAIL: test_every_file_names_the_same_version (test_spine.Versions.test_every_file_names_the_same_version)",
@@ -1249,6 +1280,11 @@ pub struct Run {
     node_at: Option<String>,
     /// Node's closing "failing tests:" list has begun: only the names in it count.
     node_failing: bool,
+    /// A TAP "not ok" line waiting for its block: the name, and where the block says it is.  A group's own line
+    /// (`type: 'suite'`) is dropped, because the tests inside it are the failures.
+    tap_open: Option<(String, Option<String>)>,
+    /// The line after a TAP block's `error: |-` is the reason.
+    tap_reason_next: bool,
     guessed: Vec<String>,
     pub crates: u64,
     pub crate_name: String,
@@ -1361,6 +1397,8 @@ impl Run {
             fmt_diff: None,
             node_at: None,
             node_failing: false,
+            tap_open: None,
+            tap_reason_next: false,
             guessed: vec![],
             crates: 0,
             crate_name: String::new(),
@@ -1893,6 +1931,57 @@ impl Run {
                 self.failed_tests.push(name);
             }
         }
+        // The same runner with nobody watching writes TAP: "not ok 2 - name", then an indented block that says what
+        // kind of line it was, where the test is and why it failed.  A test inside a group is indented too.
+        let tap_line =
+            re!(r"^(?:ok|not ok) \d+\b|^# |^\d+\.\.\d+$|^\.\.\.$|^\[check\] ").is_match(trimmed);
+        let mut tap_name = None;
+        if tap_line {
+            self.tap_reason_next = false;
+            if let Some((name, at)) = self.tap_open.take() {
+                tap_name = Some(match at {
+                    Some(at) => format!("{name} ({at})"),
+                    None => name,
+                });
+            }
+        }
+        if let Some(c) = re!(r"^not ok \d+ - (.+?)(?: # .*)?$")
+            .captures(trimmed)
+            .filter(|c| !re!(r"(?i) # (?:skip|todo)\b").is_match(&c[0]))
+        {
+            self.tap_open = Some((c[1].to_string(), None));
+        } else if self.tap_open.is_some() {
+            if re!(r"^type: '?suite'?$|^failureType: '?subtestsFailed'?$").is_match(trimmed) {
+                self.tap_open = None;
+            } else if let Some(c) = re!(r"^location: '?(.+?):(\d+):\d+'?$").captures(trimmed) {
+                let at = format!(
+                    "{}:{}",
+                    c[1].rsplit(['\\', '/']).next().unwrap_or(&c[1]),
+                    &c[2]
+                );
+                if let Some(open) = self.tap_open.as_mut() {
+                    open.1 = Some(at);
+                }
+            } else if let Some(c) = re!(r"^error: (.*)$").captures(trimmed) {
+                let said = c[1].trim_matches(['\'', '"']);
+                if said.starts_with(['|', '>']) {
+                    self.tap_reason_next = true;
+                } else if !said.is_empty() && self.asserts.len() < 20 {
+                    self.asserts.push(cut(said, 300).to_string());
+                }
+            } else if self.tap_reason_next && !trimmed.is_empty() {
+                self.tap_reason_next = false;
+                if self.asserts.len() < 20 {
+                    self.asserts.push(cut(trimmed, 300).to_string());
+                }
+            }
+        }
+        if let Some(name) = tap_name {
+            self.saw_failure = true;
+            if self.failed_tests.len() < 500 && !self.failed_tests.contains(&name) {
+                self.failed_tests.push(name);
+            }
+        }
         // Python unittest ("FAIL: test_x (module.Class.test_x)") and Node's runner ("test at f.mjs:9:1" then "✖ name (12ms)").
         let other_name = if let Some(c) = re!(r"^(?:FAIL|ERROR): (\w+) \(").captures(line) {
             Some(c[1].to_string())
@@ -1914,13 +2003,6 @@ impl Run {
                 Some(at) => format!("{} ({at})", &c[1]),
                 None => c[1].to_string(),
             })
-        } else if let Some(c) = re!(r"^not ok \d+ - (.+?)(?: # .*)?$")
-            .captures(line)
-            .filter(|c| !re!(r"(?i) # (?:skip|todo)\b").is_match(&c[0]))
-        {
-            // The same runner with nobody watching writes TAP: "not ok 2 - name", unindented for a top-level test.
-            self.saw_failure = true;
-            Some(c[1].to_string())
         } else {
             None
         };
