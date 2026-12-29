@@ -58,6 +58,7 @@ jobs:
             out/Spine-Setup.exe
           retention-days: 3
   parts:
+    name: ${{ matrix.part }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 30
@@ -121,7 +122,7 @@ jobs:
           # GitHub's screen is 1024 by 768, too small for Spine's windows to sit where the tests put them.
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           Get-DisplayResolution
-          python -m pip install -q pytest==9.2.0 pytest-xdist==3.9.0
+          python -m pip install -q pytest==9.2.0 pytest-xdist==3.9.0 pillow==13.0.0
           if ($LASTEXITCODE) { exit 1 }
           $bad = @()
           foreach ($line in $env:RUN.Trim() -split "`n") {
