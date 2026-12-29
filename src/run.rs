@@ -151,6 +151,27 @@ mod tests {
                 && node.contains("the quality choice survives a restart (pickers.test.mjs:260)"),
             "{node}"
         );
+        // Node's runner writes TAP when its output is not a console, as under check.py.
+        let tap = fed(&[
+            "TAP version 13",
+            "# Subtest: fine",
+            "ok 1 - fine",
+            "# Subtest: broken",
+            "not ok 2 - broken",
+            "  ---",
+            "  location: '/work/a.test.js:2:25'",
+            "  ...",
+            "not ok 3 - later # SKIP not on this system",
+            "1..3",
+            "# fail 1",
+            "[check] exit 1",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            tap.contains("1 test(s) failed") && tap.contains("First: broken"),
+            "{tap}"
+        );
         let py = fed(&[
             "FAIL: test_every_file_names_the_same_version (test_spine.Versions.test_every_file_names_the_same_version)",
             "AssertionError: Lists differ",
@@ -1893,6 +1914,13 @@ impl Run {
                 Some(at) => format!("{} ({at})", &c[1]),
                 None => c[1].to_string(),
             })
+        } else if let Some(c) = re!(r"^not ok \d+ - (.+?)(?: # .*)?$")
+            .captures(line)
+            .filter(|c| !re!(r"(?i) # (?:skip|todo)\b").is_match(&c[0]))
+        {
+            // The same runner with nobody watching writes TAP: "not ok 2 - name", unindented for a top-level test.
+            self.saw_failure = true;
+            Some(c[1].to_string())
         } else {
             None
         };

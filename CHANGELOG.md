@@ -3,6 +3,10 @@
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
 ## Not released yet
+- **The full verdict without the window.** On a PC or a cloud machine where Spine is not running, `check.py run` used to print only the last lines of the output. A small new program, `spine-read`, reads one finished log with the monitor's own rules and ends: the failed tests are named, with the first error and the lines around it, and an exit 0 that proves nothing is still "Not a pass". It builds on Windows, Linux and macOS (`cargo build --release --bin spine-read`); `check.py` uses it when it sits beside it or in `target/release`, or where `SPINE_READ` points. Without it nothing changes.
+- **A command runs where there is no Spine to start.** `check.py run`, `affected` and `resume` no longer refuse with "Put spine.exe beside check.py": the command runs and is judged by its exit code and its output.
+- **A failing Node test is named when its output is not a console.** Node's runner then writes TAP (`not ok 2 - name`), which was not read, so the run said only "A step stopped with an error".
+- **A reason always comes with something to read.** When the verdict has no lines of its own to show, the end of the output is printed with it.
 - **A Rust compile error is shown when the Spine window is not there.** `check.py` printed only the last lines, and cargo can write its warnings after the error, so the error itself was left out.
 
 ## 0.9.3

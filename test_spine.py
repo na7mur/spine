@@ -923,6 +923,70 @@ class Containment(unittest.TestCase):
         self.assertTrue(process_alive(pid), "only runs Spine started are contained")
 
 
+class NoWindow(unittest.TestCase):
+    """A PC or cloud machine with no Spine running: the command still runs, and `spine-read` gives the verdict."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.real = (check.from_monitor, check.from_reader, check.reader, check.running, check.HERE)
+        check.from_monitor = lambda name: None
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        check.from_monitor, check.from_reader, check.reader, check.running, check.HERE = self.real
+
+    def said(self, code: str, name: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = check.run_watched(self.folder, [sys.executable, "-c", code], name)
+        return result, out.getvalue()
+
+    def test_the_readers_verdict_is_used_when_no_monitor_answers(self):
+        check.from_reader = lambda log: {"state": "stopped", "tests": {"failed": 2}, "diagnosis": {
+            "why": "2 test(s) failed. First: a", "next": "Fix it.", "lines": ["FAILED a", "FAILED b"]}}
+        result, text = self.said("raise SystemExit(1)", "named")
+        self.assertEqual(result, 1)
+        self.assertIn("exit 1, 2 test(s) failed", text)
+        self.assertIn("WHY: 2 test(s) failed. First: a\nNEXT: Fix it.\nFAILED a\nFAILED b", text)
+        check.from_reader = lambda log: {"state": "unsure", "diagnosis": {"why": "No tests ran."}}
+        result, text = self.said("print(1)", "vetoed")
+        self.assertEqual(result, 2)
+        self.assertIn("NOT A PASS: No tests ran.", text)
+
+    def test_a_reason_with_no_lines_comes_with_the_end_of_the_output(self):
+        check.from_reader = lambda log: {"state": "stopped", "diagnosis": {"why": "A step stopped.", "next": "Read on.", "lines": []}}
+        result, text = self.said("print('the only clue'); raise SystemExit(3)", "bare")
+        self.assertEqual(result, 1)
+        self.assertIn("WHY: A step stopped.", text)
+        self.assertIn("the only clue", text)
+
+    def test_a_reader_that_is_missing_or_broken_changes_nothing(self):
+        check.reader = lambda: None
+        self.assertIsNone(check.from_reader(Path(self.folder) / "x.log"))
+        check.reader = lambda: Path(self.folder) / "not-a-program"
+        self.assertIsNone(check.from_reader(Path(self.folder) / "x.log"))
+        result, text = self.said("print('still judged by its exit'); raise SystemExit(3)", "alone")
+        self.assertEqual(result, 1)
+        self.assertIn("still judged by its exit", text)
+
+    def test_a_command_runs_where_there_is_no_spine_to_start(self):
+        check.running = lambda: False
+        check.HERE = Path(self.folder)
+        kept = {k: os.environ.pop(k, None) for k in ("SPINE_EXE", "SPINE_NO_START")}
+        try:
+            check.ensure_running(needed=False)
+            with self.assertRaises(SystemExit):
+                check.ensure_running()
+        finally:
+            os.environ.update({k: v for k, v in kept.items() if v is not None})
+
+    @unittest.skipUnless(check.reader(), "spine-read is not built here")
+    def test_the_real_reader_names_a_failed_test(self):
+        result, text = self.said("print('TAP version 13'); print('not ok 1 - broken'); raise SystemExit(1)", "tap")
+        self.assertEqual(result, 1)
+        self.assertIn("WHY: 1 test(s) failed. First: broken", text)
+
+
 class Versions(unittest.TestCase):
     def test_every_file_names_the_same_version(self):
         root = Path(__file__).resolve().parent

@@ -68,13 +68,17 @@ def running() -> bool:
         return False
 
 
-def ensure_running():
+def ensure_running(needed: bool = True):
+    """`needed`: the question is for the monitor itself.  A command to run does not need one: it runs and is judged
+    without the window when there is no Spine to start (another system, or a PC where only this script was copied)."""
     if running():
         return
     if os.environ.get("SPINE_NO_START"):             # started by Spine itself: never bring a stopped Spine back
         return
     places = [os.environ.get("SPINE_EXE"), HERE / "spine.exe", HERE / "target" / "release" / "spine.exe"]
     exe = next((Path(p) for p in places if p and Path(p).exists()), None)
+    if not exe and not needed:
+        return
     if not exe:
         raise SystemExit("Put spine.exe beside check.py, or set SPINE_EXE, or start it yourself.")
     subprocess.Popen([str(exe), "--background"], creationflags=0x00000008 | 0x08000000 if os.name == "nt" else 0,
@@ -361,6 +365,26 @@ def from_monitor(log_name: str) -> dict | None:
             return None
         time.sleep(1)
     return None
+
+
+def reader() -> "Path | None":
+    """`spine-read`, the monitor's own judgement as a program that reads one log and ends.  It builds on any system."""
+    names = ("spine-read.exe", "spine-read")
+    places = [os.environ.get("SPINE_READ"), *(HERE / n for n in names), *(HERE / "target" / "release" / n for n in names)]
+    return next((Path(p) for p in places if p and Path(p).is_file()), None)
+
+
+def from_reader(log: Path) -> dict | None:
+    """With no monitor running: the same answer from `spine-read`, when it is there.  Its trouble is never the run's."""
+    exe = reader()
+    if not exe:
+        return None
+    try:
+        said = subprocess.run([str(exe), str(log)], capture_output=True, timeout=30, creationflags=NO_WINDOW).stdout
+        view = json.loads(said.decode("utf-8", "replace"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return view if isinstance(view, dict) and view.get("state") in ("passed", "stopped", "unsure", "ended") else None
 
 
 def tree_state(folder: str) -> str:
@@ -1127,7 +1151,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         pass                                        # Spine's own trouble never changes how the command ended
     steps, failures = reached(log)
     # Asked before anything is recorded: the monitor reads more than this script does.
-    seen = {} if stopped else from_monitor(log.name) or {}
+    seen = {} if stopped else from_monitor(log.name) or from_reader(log) or {}
     if not code and not unproven and seen.get("state") in ("unsure", "stopped", "ended"):
         wrong = unproven = str(seen.get("diagnosis", {}).get("why") or "The monitor saw a failure in the output.")
     # The state is taken again: a build may write files, and what was built is what counts.
@@ -1149,7 +1173,9 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         print(line)
     told = seen.get("diagnosis")
     if code and told:
-        print("\n".join([f"WHY: {told['why']}", f"NEXT: {told['next']}"] + digest(told["lines"])))
+        # A reason with no lines to show for it is not enough to act on: the end of each stream goes with it.
+        shown = digest(told["lines"]) or [x for path in (log, log.with_suffix(".err")) for x in why_lines(path)]
+        print("\n".join([f"WHY: {told['why']}", f"NEXT: {told['next']}"] + shown))
         fix = seen_failure(told["why"])
         if fix:
             print(f"SEEN BEFORE. What fixed it: {fix}")
@@ -1280,7 +1306,7 @@ def main(argv: list[str]) -> int:
             print(f"{n}. {s['signal']} {names.get(s['id'], '')}: {s['ms'] / 1000:.1f}s, usually {s['median_ms'] / 1000:.1f}s")
         print("" if found.get("top") else "Nothing was slower than usual.")
         return 0
-    ensure_running()
+    ensure_running(needed=argv[:1] not in (["run"], ["profile"], ["resume"], ["affected"]))
     if argv[:1] == ["profile"] and len(argv) > 1:
         folder = argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd()
         title = argv[argv.index("--title") + 1] if "--title" in argv else ""

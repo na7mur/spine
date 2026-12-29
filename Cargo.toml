@@ -16,6 +16,11 @@ path = "src/lib.rs"
 name = "spine"
 path = "src/main.rs"
 
+# The monitor's verdict on one finished log, without the monitor.  Builds on any system.
+[[bin]]
+name = "spine-read"
+path = "src/read.rs"
+
 [dependencies]
 regex = "1"
 serde_json = "1"
