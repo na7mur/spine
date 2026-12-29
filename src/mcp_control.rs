@@ -255,9 +255,7 @@ impl Mcp {
                                     crate::worktrees::allow_command(&f, profile.as_deref())
                                 });
                             if let Some(command) = command {
-                                out["hint"] = json!(format!(
-                                    "Only the user can allow this, once. Give them this exact command to run in PowerShell, and do not run it yourself: {command}"
-                                ));
+                                out["hint"] = json!(super::allow_hint(&command));
                                 out["command_for_the_user"] = json!(command);
                             }
                         }
