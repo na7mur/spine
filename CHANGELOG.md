@@ -9,6 +9,8 @@ Every version has its own release on the Releases page. Newest first. The short 
 - **A failing Node test is named when its output is not a console.** Node's runner then writes TAP (`not ok 2 - name`), which was not read, so the run said only "A step stopped with an error". A test inside a group is named, not the group, with its file and line and the reason. Such a line in the output of a command that exits 0 makes the run "Not a pass".
 - **A passing Node test run is a pass.** The three dots that close each block of its TAP output were taken for pytest progress dots with no result line, so every passing `node --test` under `check.py` ended "Not a pass".
 - **A reason always comes with something to read.** When the verdict has no lines of its own to show, the end of the output is printed with it.
+- **The command to allow a folder arrives whole.** When a run is refused, the answer holds the `spine --allow ...` line for the user to paste (0.9.3). The privacy filter replaced its folder with `<path>`, so the line could not be run. That one line is now passed on as it is; it names only the folder that was asked for, with the user's profile written as `$env:USERPROFILE`. A folder whose name holds one of your hidden words is still not shown: the answer then says to run `spine --allow` with that folder yourself. Everything else in every answer is filtered as before.
+- **`affected_plan` lists a command once.** The same command or test file could be listed twice when the changed files that led to it were not next to each other.
 - **A Rust compile error is shown when the Spine window is not there.** `check.py` printed only the last lines, and cargo can write its warnings after the error, so the error itself was left out.
 
 ## 0.9.3
