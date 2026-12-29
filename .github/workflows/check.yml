@@ -1,0 +1,26 @@
+# Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
+# Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
+name: check
+on:
+  push:
+    branches: [spine-0.9.4]
+permissions:
+  contents: read
+jobs:
+  released:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The installer of the last release, as people have it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPINE_THROWAWAY_PC: "1"
+        run: |
+          New-Item -ItemType Directory old | Out-Null
+          gh release download --repo na7mur/spine --pattern Spine-Setup.exe --dir old
+          $env:GH_TOKEN = ''
+          python tools\installer_test.py old\Spine-Setup.exe
