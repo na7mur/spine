@@ -980,6 +980,15 @@ class NoWindow(unittest.TestCase):
         finally:
             os.environ.update({k: v for k, v in kept.items() if v is not None})
 
+    def test_a_passing_tap_run_is_a_pass(self):
+        check.from_reader = lambda log: None
+        tap = "TAP version 13\n# Subtest: fine\nok 1 - fine\n  ---\n  duration_ms: 1.0\n  ...\n1..1\n# pass 1\n# fail 0"
+        result, text = self.said(f"print({tap!r})", "tap-pass")
+        self.assertEqual(result, 0, text)
+        # The same dots with no TAP header are still pytest's progress with no result line.
+        result, text = self.said("print('...')", "dots")
+        self.assertEqual(result, 2, text)
+
     @unittest.skipUnless(check.reader(), "spine-read is not built here")
     def test_the_real_reader_names_a_failed_test(self):
         result, text = self.said("print('TAP version 13'); print('not ok 1 - broken'); raise SystemExit(1)", "tap")

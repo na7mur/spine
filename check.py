@@ -747,6 +747,7 @@ class Evidence:
         self.unit_pending = None                    # a `Ran N tests` line still waiting for its OK or FAILED
         self.unit_runs: list[int] = []
         self.playwright = self.playwright_result = False
+        self.tap = False                            # TAP output: its blocks end with a line of three dots
 
     def end_stream(self):
         if self.unit_pending is not None:
@@ -831,7 +832,9 @@ class Evidence:
         elif PROGRESS.match(line):
             self.pytest_open = True
             self.failed |= bool(re.search("[FE]", line.split()[0]))
-        elif DOTS.match(line) and self.cargo_started == self.cargo_ended:
+        elif re.match(r"TAP version \d+$", line):
+            self.tap = True
+        elif DOTS.match(line) and self.cargo_started == self.cargo_ended and not (self.tap and line == "..."):
             self.dots_open = True
 
 
