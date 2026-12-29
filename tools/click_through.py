@@ -80,6 +80,8 @@ def title_of(hwnd) -> str:
 
 
 class Win:
+    data: Path                                   # where the copy under test keeps its files
+
     def __init__(self, hwnd):
         self.hwnd = hwnd
         rect = wintypes.RECT()
@@ -92,6 +94,23 @@ class Win:
     def point(self, x, y):
         px, py = self.px(x, y)
         return (py << 16) | (px & 0xFFFF)
+
+    def rect(self, control):
+        """Where this window has the control now: it writes that down itself (SPINE_UITEST), twice a second."""
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(self.hwnd, ctypes.byref(pid))
+        time.sleep(0.8)
+        for _ in range(20):
+            try:
+                told = json.loads((self.data / f"window-controls-{pid.value}.json").read_text("utf-8"))
+                return next(c["rect"] for c in told["controls"] if c["name"] == control)
+            except (OSError, ValueError, StopIteration):
+                time.sleep(0.25)
+        raise SystemExit(f"the window has no control {control}")
+
+    def press(self, control):
+        r = self.rect(control)
+        self.click(r[0] + r[2] / 2, r[1] + r[3] / 2)
 
     def move(self, x, y):
         user32.PostMessageW(self.hwnd, 0x0200, 0, self.point(x, y))
@@ -152,21 +171,12 @@ def get(path, method="GET"):
     return json.loads(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10).read())
 
 
-CONTROLS = {                                    # name: (x, y, w, h) in the window's own pixels, as drawn
-    "Open page": (266, 24, 76, 22),
-    "Dark/Light mode": (156, 24, 72, 22),
-    "Older run arrow": (350, 24, 26, 24),
-    "Newer run arrow": (390, 24, 26, 24),
-    "Tab main": (16, 62, 53, 38), "Tab errors": (69, 62, 62, 38), "Tab details": (131, 62, 65, 38),
-    "Tab slow": (196, 62, 220, 38),
-    "Session box": (24, 108, 176, 24), "Pin": (214, 108, 56, 24), "Pop out": (282, 108, 64, 24),
-    "Open log": (24, 582, 88, 32), "Copy": (120, 582, 64, 32), "Hold to stop": (288, 582, 128, 32),
-    "Update line": (24, 620, 392, 24),
-}
+TABS = ((1, "errors"), (2, "details"), (3, "slow"), (0, "main"))
+WORDS = (24, 77, 139, 204)                       # where the words of the four tabs start, as drawn
 
 
-def centre(r):
-    return r[0] + r[2] / 2, r[1] + r[3] / 2
+def edges(r):
+    return (("left", r[0] + 3), ("middle", r[0] + r[2] / 2), ("right", r[0] + r[2] - 3))
 
 
 def main(exe_arg, pictures):
@@ -182,7 +192,8 @@ def main(exe_arg, pictures):
             (data / name).write_text(json.dumps({"x": x, "y": y}), "utf-8")
     steps = '["Fetch dependencies","Format check","Lint","Unit tests","Build release"]'
     (data / "profiles.json").write_text(f'[{{"name":"Unit tests","folder":"unit-tests","steps":{steps}}}]', "utf-8")
-    env = dict(os.environ, SPINE_DEMO="1", SPINE_PORT=str(PORT), SPINE_DATA=str(data), LOCALAPPDATA=str(work / "local"))
+    env = dict(os.environ, SPINE_DEMO="1", SPINE_PORT=str(PORT), SPINE_DATA=str(data), LOCALAPPDATA=str(work / "local"), SPINE_UITEST="1")
+    Win.data = data
     env.pop("SPINE_THEME", None)
     (work / "local").mkdir()
     monitor = subprocess.Popen([str(exe), "--background", "--quiet"], env=env, creationflags=0x08000000)
@@ -219,25 +230,20 @@ def main(exe_arg, pictures):
         # use, and the unit test `every_control_answers_where_it_is_drawn` checks hover at each edge of each one.
 
         # --- the tabs: each press selects its tab, wherever along it ---
-        for tab, rect in (("Tab errors", CONTROLS["Tab errors"]), ("Tab details", CONTROLS["Tab details"]),
-                          ("Tab slow", CONTROLS["Tab slow"]), ("Tab main", CONTROLS["Tab main"])):
-            for label, x in (("left", rect[0] + 3), ("middle", rect[0] + rect[2] / 2), ("right", rect[0] + rect[2] - 3)):
+        for number, tab in TABS:
+            for label, x in edges(w.rect(f"Tab({number})")):
                 w.click(x, 80)
                 time.sleep(0.4)
                 img = w.shot()
                 bg = img.getpixel((5, int(300 * w.k)))
-                line = [px for px in range(img.width)
-                        if sum(abs(a - b) for a, b in zip(img.getpixel((px, int(97 * w.k))), bg)) > 300]
-                left = min(line) / w.k if line else -99
-                want = {"Tab main": 24, "Tab errors": 77, "Tab details": 139, "Tab slow": 204}[tab]
-                under_ok = abs(left - want) <= 3
-                note(name, f"{tab}: press at the {label} edge", under_ok)
+                under = [i for i, at in enumerate(WORDS)
+                         if sum(abs(a - b) for a, b in zip(img.getpixel((int((at + 10) * w.k), int(97 * w.k))), bg)) > 300]
+                note(name, f"Tab {tab}: press at the {label} edge", under == [number], "" if under == [number] else f"underlined: {under}")
         w.key(0x31)
 
         # --- the light/dark switch ---
         key = "Dark/Light mode"
-        rect = CONTROLS[key]
-        for label, x in (("left", rect[0] + 3), ("middle", rect[0] + rect[2] / 2), ("right", rect[0] + rect[2] - 3)):
+        for label, x in edges(w.rect("Theme")):
             before = w.shot().getpixel((5, 300))
             w.click(x, 35)
             time.sleep(1.2)
@@ -251,13 +257,12 @@ def main(exe_arg, pictures):
             note(name, "Auto goes back to following Windows", not (data / "window-theme.json").exists())
 
         # --- pin ---
-        rect = CONTROLS["Pin"]
-        for label, x in (("left", rect[0] + 3), ("middle", rect[0] + 28), ("right", rect[0] + rect[2] - 3)):
+        for at, label in enumerate(("left", "middle", "right")):
             was = w.topmost()
-            w.click(x, 120)
+            w.click(edges(w.rect("Pin"))[at][1], 120)     # asked each time: "Pinned" is wider than "Pin"
             note(name, f"Pin: press at the {label} edge", w.topmost() != was)
         if w.topmost():
-            w.click(230, 120)
+            w.press("Pin")
 
         # --- session picker ---
         w.click(100, 120)
@@ -295,7 +300,7 @@ def main(exe_arg, pictures):
              copied.strip()[:50].replace("\n", " "))
         subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:OLDCLIP"], env=dict(os.environ, OLDCLIP=clipboard.strip()))
         before_windows = len(spine_windows(exe))
-        w.click(312, 120)
+        w.press("PopOut")
         time.sleep(3)
         note(name, "Pop out opens another window", len(spine_windows(exe)) > before_windows)
         before = w.shot()
@@ -304,31 +309,33 @@ def main(exe_arg, pictures):
         note(name, "Update line answers with a sentence", changed(before, w.shot(), w.region((24, 616, 392, 28))) > 30)
 
         # --- the overview rows open their task windows ---
-        w.click(400, 195)
+        there = spine_windows(exe)
+        w.press("Row(0)")
         time.sleep(3)
-        opened = [x for x in spine_windows(exe) if x != w.hwnd and x not in mains]
-        note(name, "a row in the list of tasks opens that task's window", len(opened) >= 1)
+        opened = [x for x in spine_windows(exe) if x not in there]
+        note(name, "a row in the list of tasks opens that task's window", len(opened) == 1, f"{len(opened)} window")
 
         # --- task window: the title is plain, Pin and Pop out do not touch ---
-        tasks = [Win(h) for h in spine_windows(exe) if h != w.hwnd and "Spine" in title_of(h)]
-        if tasks:
-            t = tasks[0]
+        if opened:
+            t = Win(opened[0])
             t.shot().save(pictures / "click-task-window.png")
             before = t.shot()
-            t.click(240, 120)
+            t.press("Pin")
             after = t.shot()
             note("task window", "Pin (pressed at the middle of the link) says Pinned", changed(before, after, t.region((214, 108, 100, 24))) > 20)
-            t.click(240, 120)
+            t.press("Pin")
+            t.leave()
             note("task window", "and goes back to Pin", changed(before, t.shot(), t.region((214, 108, 100, 24))) < 5)
-            t.click(310, 120)
-            time.sleep(2)
-            note("task window", "Pop out opens another window", len(spine_windows(exe)) >= 3)
+            there = len(spine_windows(exe))
+            t.press("PopOut")
+            time.sleep(3)
+            note("task window", "Pop out opens another window", len(spine_windows(exe)) > there)
             img = t.shot()
             img.save(pictures / "click-task-window-pinned.png")
 
         # --- Open page: it says it opened the page (its note appears above the buttons) ---
         quiet = w.shot()
-        rect = CONTROLS["Open page"]
+        rect = w.rect("OpenPage")
         for label, x in (("left", rect[0] + 3), ("right", rect[0] + rect[2] - 3)):   # each opens a browser tab
             w.click(x, 35)
             said = changed(quiet, w.shot(), w.region((24, 548, 392, 24))) > 30
