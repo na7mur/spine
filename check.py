@@ -534,6 +534,24 @@ def tail(path: Path, lines: int = 12) -> list[str]:
         return []
 
 
+# rustc's own error line.  Cargo's closing lines ("could not compile", "test failed") only say that something broke.
+RUST_ERROR = re.compile(r"^error(?:\[E\d+\])?: (?!could not compile|test failed|aborting|\d+ targets? failed)")
+
+
+def why_lines(path: Path) -> list[str]:
+    """With no monitor to ask: the first Rust compile error in a log, or its end.  Cargo writes warnings after the
+    error, so the end alone can leave the error out."""
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                if RUST_ERROR.match(raw.decode("utf-8", "replace")):
+                    block = [raw, *(f.readline() for _ in range(11))]
+                    return digest([x.decode("utf-8", "replace").rstrip() for x in block]) + tail(path, 1)
+    except OSError:
+        pass
+    return tail(path)
+
+
 PYTEST_END = re.compile(r"^(?:=+ )?((?:\d+ [a-z ]+?(?:, )?)+|no tests ran) in [\d.]+s(?: \([^)]*\))?(?: =+)?$")
 # The last line of a run that was only asked to list its tests.
 PYTEST_LISTED = re.compile(r"^(?:=+ )?(?:(?:\d+/)?\d+ tests? collected|no tests collected)\b.* in [\d.]+s")
@@ -1137,7 +1155,7 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
             print(f"SEEN BEFORE. What fixed it: {fix}")
     elif code:                                     # the monitor could not say: the end of each stream
         for path in (log, log.with_suffix(".err")):
-            print("\n".join(tail(path)))
+            print("\n".join(why_lines(path)))
     try:
         said = slowness.line(slow, slowness.load(DATA / "slowness" / "names.json", {})) if slow else ""
     except OSError:
