@@ -1,0 +1,6 @@
+[check] run: ruff check good.py
+[check] title Py · Lint
+[check] receipt
+All checks passed!
+
+[check] exit 0

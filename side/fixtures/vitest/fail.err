@@ -1,0 +1,33 @@
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  vt/cart.test.mjs > cart > adds items
+AssertionError: expected 4 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 4
+
+ ❯ vt/cart.test.mjs:4:57
+      2| import cart from '../src/cart.js';
+      3| describe('cart', () => {
+      4|   test('adds items', () => { expect(cart.total([1, 2])).toBe(3); });
+       |                                                         ^
+      5|   test('first price', () => { expect(cart.first([])).toBe(1); });
+      6|   test('fine', () => { expect(1).toBe(1); });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  vt/cart.test.mjs > cart > first price
+TypeError: Cannot read properties of undefined (reading 'price')
+ ❯ Object.first src/cart.js:2:41
+      1| function total(items) { return items.reduce((a, b) => a + b, 1); }
+      2| function first(items) { return items[0].price; }
+       |                                         ^
+      3| module.exports = { total, first };
+      4| 
+ ❯ vt/cart.test.mjs:5:43
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+

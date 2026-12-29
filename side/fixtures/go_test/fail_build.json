@@ -1,0 +1,18 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "example.com/shop/cart did not build",
+        "place": "cart/cart.go:4",
+        "reason": "undefined: missing"
+      }
+    ],
+    "failures": null,
+    "ran": null
+  },
+  "prints": [
+    "go test: 1 failed",
+    "  example.com/shop/cart did not build (cart/cart.go:4): undefined: missing"
+  ]
+}

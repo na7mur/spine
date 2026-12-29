@@ -1,0 +1,36 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "no-unused-vars",
+        "place": "/work/js/src/lint.js:1",
+        "reason": "'unused' is assigned a value but never used"
+      },
+      {
+        "name": "eqeqeq",
+        "place": "/work/js/src/lint.js:2",
+        "reason": "Expected '===' and instead saw '=='"
+      },
+      {
+        "name": "no-debugger",
+        "place": "/work/js/src/lint.js:2",
+        "reason": "Unexpected 'debugger' statement"
+      },
+      {
+        "name": "no-undef",
+        "place": "/work/js/src/lint.js:2",
+        "reason": "'b' is not defined"
+      }
+    ],
+    "failures": 4,
+    "ran": null
+  },
+  "prints": [
+    "eslint: 4 problem(s)",
+    "  no-unused-vars (/work/js/src/lint.js:1): 'unused' is assigned a value but never used",
+    "  eqeqeq (/work/js/src/lint.js:2): Expected '===' and instead saw '=='",
+    "  no-debugger (/work/js/src/lint.js:2): Unexpected 'debugger' statement",
+    "  no-undef (/work/js/src/lint.js:2): 'b' is not defined"
+  ]
+}

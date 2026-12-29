@@ -1,0 +1,24 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "cart_total",
+        "place": null,
+        "reason": "Failed"
+      },
+      {
+        "name": "cart_first",
+        "place": null,
+        "reason": "Subprocess aborted"
+      }
+    ],
+    "failures": 2,
+    "ran": 3
+  },
+  "prints": [
+    "ctest: 2 failed of 3",
+    "  cart_total: Failed",
+    "  cart_first: Subprocess aborted"
+  ]
+}

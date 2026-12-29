@@ -1,0 +1,24 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "CartTest.addsItems",
+        "place": "CartTest:5",
+        "reason": "expected: <3> but was: <4>"
+      },
+      {
+        "name": "CartTest.firstPrice",
+        "place": "CartTest:6",
+        "reason": "ArrayIndexOutOfBounds Index 0 out of bounds for length 0"
+      }
+    ],
+    "failures": 2,
+    "ran": 4
+  },
+  "prints": [
+    "maven: 2 failed of 4",
+    "  CartTest.addsItems (CartTest:5): expected: <3> but was: <4>",
+    "  CartTest.firstPrice (CartTest:6): ArrayIndexOutOfBounds Index 0 out of bounds for length 0"
+  ]
+}

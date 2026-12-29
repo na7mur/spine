@@ -1,0 +1,6 @@
+[check] run: mypy good.py
+[check] title Py · Run
+[check] receipt
+Success: no issues found in 1 source file
+
+[check] exit 0

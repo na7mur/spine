@@ -1,0 +1,30 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "cart › adds items",
+        "place": "tests/cart.test.js:3",
+        "reason": "expected 3, received 4"
+      },
+      {
+        "name": "cart › is zero when empty",
+        "place": "tests/cart.test.js:4",
+        "reason": "expected 0, received 1"
+      },
+      {
+        "name": "cart › first price",
+        "place": "tests/cart.test.js:5",
+        "reason": "TypeError: Cannot read properties of undefined (reading 'price')"
+      }
+    ],
+    "failures": 3,
+    "ran": 5
+  },
+  "prints": [
+    "jest: 3 failed of 5",
+    "  cart › adds items (tests/cart.test.js:3): expected 3, received 4",
+    "  cart › is zero when empty (tests/cart.test.js:4): expected 0, received 1",
+    "  cart › first price (tests/cart.test.js:5): TypeError: Cannot read properties of undefined (reading 'price')"
+  ]
+}

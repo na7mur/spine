@@ -1,0 +1,61 @@
+[check] run: ruff check bad.py
+[check] title Py · Lint
+[check] receipt
+F401 [*] `os` imported but unused
+ --> bad.py:1:8
+  |
+1 | import os
+  |        ^^
+2 | from typing import List
+  |
+help: Remove unused import: `os`
+  |
+  - import os
+1 | from typing import List
+  |
+
+UP035 `typing.List` is deprecated, use `list` instead
+ --> bad.py:2:1
+  |
+1 | import os
+2 | from typing import List
+  | ^^^^^^^^^^^^^^^^^^^^^^^
+
+UP006 [*] Use `list` instead of `List` for type annotation
+ --> bad.py:5:18
+  |
+5 | def total(items: List[int]) -> int:
+  |                  ^^^^
+6 |     label: str = len(items)
+7 |     return sum(items) + missing
+  |
+help: Replace with `list`
+  |
+4 |
+  - def total(items: List[int]) -> int:
+5 + def total(items: list[int]) -> int:
+6 |     label: str = len(items)
+  |
+
+F841 Local variable `label` is assigned to but never used
+ --> bad.py:6:5
+  |
+5 | def total(items: List[int]) -> int:
+6 |     label: str = len(items)
+  |     ^^^^^
+7 |     return sum(items) + missing
+  |
+help: Remove assignment to unused variable `label`
+
+F821 Undefined name `missing`
+ --> bad.py:7:25
+  |
+5 | def total(items: List[int]) -> int:
+6 |     label: str = len(items)
+7 |     return sum(items) + missing
+  |                         ^^^^^^^
+
+Found 5 errors.
+[*] 2 fixable with the `--fix` option (1 hidden fix can be enabled with the `--unsafe-fixes` option).
+
+[check] exit 1

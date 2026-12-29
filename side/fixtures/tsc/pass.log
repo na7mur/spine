@@ -1,0 +1,5 @@
+[check] run: npx tsc --noEmit src/good.ts
+[check] title Shop · Run
+[check] receipt
+
+[check] exit 0

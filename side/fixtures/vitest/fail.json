@@ -1,0 +1,24 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "cart > adds items",
+        "place": "vt/cart.test.mjs:4",
+        "reason": "AssertionError: expected 4 to be 3 // Object.is equality"
+      },
+      {
+        "name": "cart > first price",
+        "place": "vt/cart.test.mjs:5",
+        "reason": "TypeError: Cannot read properties of undefined (reading 'price')"
+      }
+    ],
+    "failures": 2,
+    "ran": 4
+  },
+  "prints": [
+    "vitest: 2 failed of 4",
+    "  cart > adds items (vt/cart.test.mjs:4): AssertionError: expected 4 to be 3 // Object.is equality",
+    "  cart > first price (vt/cart.test.mjs:5): TypeError: Cannot read properties of undefined (reading 'price')"
+  ]
+}

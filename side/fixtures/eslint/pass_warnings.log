@@ -1,0 +1,11 @@
+[check] run: npx eslint src/warn.js
+[check] title Shop · Lint
+[check] receipt
+
+/work/js/src/warn.js
+  1:5  warning  'unused' is assigned a value but never used  no-unused-vars
+
+✖ 1 problem (0 errors, 1 warning)
+
+
+[check] exit 0

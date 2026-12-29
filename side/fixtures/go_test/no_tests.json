@@ -1,0 +1,11 @@
+{
+  "finding": {
+    "doubt": "No tests ran: Go found no tests in the packages it was given.",
+    "failed": [],
+    "failures": null,
+    "ran": null
+  },
+  "prints": [
+    "go test: No tests ran: Go found no tests in the packages it was given."
+  ]
+}

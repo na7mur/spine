@@ -1,0 +1,13 @@
+[check] run: npx mocha mo/ok.spec.js
+[check] title Shop · Run
+[check] receipt
+
+
+  ok
+    ✔ works
+
+
+  1 passing (2ms)
+
+
+[check] exit 0

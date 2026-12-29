@@ -1,0 +1,30 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "TS2322",
+        "place": "src/types.ts:2",
+        "reason": "Type 'number' is not assignable to type 'string'."
+      },
+      {
+        "name": "TS2304",
+        "place": "src/types.ts:3",
+        "reason": "Cannot find name 'missing'."
+      },
+      {
+        "name": "TS2345",
+        "place": "src/types.ts:5",
+        "reason": "Argument of type 'string' is not assignable to parameter of type 'number[]'."
+      }
+    ],
+    "failures": null,
+    "ran": null
+  },
+  "prints": [
+    "tsc: 3 problem(s)",
+    "  TS2322 (src/types.ts:2): Type 'number' is not assignable to type 'string'.",
+    "  TS2304 (src/types.ts:3): Cannot find name 'missing'.",
+    "  TS2345 (src/types.ts:5): Argument of type 'string' is not assignable to parameter of type 'number[]'."
+  ]
+}

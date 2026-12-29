@@ -1,0 +1,30 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "assignment",
+        "place": "bad.py:6",
+        "reason": "Incompatible types in assignment (expression has type \"int\", variable has type \"str\")"
+      },
+      {
+        "name": "name-defined",
+        "place": "bad.py:7",
+        "reason": "Name \"missing\" is not defined"
+      },
+      {
+        "name": "arg-type",
+        "place": "bad.py:10",
+        "reason": "Argument 1 to \"total\" has incompatible type \"str\"; expected \"list[int]\""
+      }
+    ],
+    "failures": 3,
+    "ran": null
+  },
+  "prints": [
+    "mypy: 3 problem(s)",
+    "  assignment (bad.py:6): Incompatible types in assignment (expression has type \"int\", variable has type \"str\")",
+    "  name-defined (bad.py:7): Name \"missing\" is not defined",
+    "  arg-type (bad.py:10): Argument 1 to \"total\" has incompatible type \"str\"; expected \"list[int]\""
+  ]
+}

@@ -1,0 +1,15 @@
+[check] run: npx vitest run vt/ok.test.mjs
+[check] title Shop · Tests
+[check] receipt
+
+ RUN  v2.1.9 /work/js
+
+ ✓ vt/ok.test.mjs (1 test) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  17:09:12
+   Duration  172ms (transform 21ms, setup 0ms, collect 11ms, tests 2ms, environment 0ms, prepare 35ms)
+
+
+[check] exit 0

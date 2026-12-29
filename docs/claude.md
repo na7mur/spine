@@ -40,6 +40,8 @@ one beside it to watch another build.
 **Export a chat:** type `/spine-export` in Claude Code to save the conversation as a text file for another reviewer. Ask
 for the files too and they are saved as a separate zip. Nothing is uploaded.
 
+**Tools Spine does not know yet.** The side build (`side/`, see [its guide](../side/README.md)) adds one small reader per tool, so a failing Jest, Go, ESLint or Maven run comes back as the failed tests by name instead of the end of the output. Claude can add a reader and rebuild it when a new tool comes up; it is separate from the installed Spine and can only ever make a verdict stricter.
+
 For another MCP client, add `spine.exe --mcp` as a stdio server and give it `skill/spine/SKILL.md` as instructions.
 
 The twelve reading tools (the table above) run no commands and write only Spine's own watch list and fix notes.

@@ -1,0 +1,30 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "TestTotal",
+        "place": "cart_test.go:7",
+        "reason": "Total = 4, want 3"
+      },
+      {
+        "name": "TestEmpty/no_items",
+        "place": "cart_test.go:14",
+        "reason": "Total(nil) = 1, want 0"
+      },
+      {
+        "name": "TestFirst",
+        "place": "cart_test.go:20",
+        "reason": "panic: runtime error: index out of range [0] with length 0 [recovered, repanicked]"
+      }
+    ],
+    "failures": null,
+    "ran": null
+  },
+  "prints": [
+    "go test: 3 failed",
+    "  TestTotal (cart_test.go:7): Total = 4, want 3",
+    "  TestEmpty/no_items (cart_test.go:14): Total(nil) = 1, want 0",
+    "  TestFirst (cart_test.go:20): panic: runtime error: index out of range [0] with length 0 [recovered, repanicked]"
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "cart > adds items",
+        "place": "mo/cart.spec.js:4",
+        "reason": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 4 !== 3"
+      },
+      {
+        "name": "cart > first price",
+        "place": "src/cart.js:2",
+        "reason": "TypeError: Cannot read properties of undefined (reading 'price')"
+      }
+    ],
+    "failures": 2,
+    "ran": 4
+  },
+  "prints": [
+    "mocha: 2 failed of 4",
+    "  cart > adds items (mo/cart.spec.js:4): AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 4 !== 3",
+    "  cart > first price (src/cart.js:2): TypeError: Cannot read properties of undefined (reading 'price')"
+  ]
+}

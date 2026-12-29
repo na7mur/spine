@@ -1,0 +1,5 @@
+[check] run: npx jest tests
+[check] title Shop · Tests
+[check] receipt
+
+[check] exit 1

@@ -1,0 +1,12 @@
+[check] run: ruff check --output-format concise bad.py
+[check] title Py · Lint
+[check] receipt
+bad.py:1:8: F401 [*] `os` imported but unused
+bad.py:2:1: UP035 `typing.List` is deprecated, use `list` instead
+bad.py:5:18: UP006 [*] Use `list` instead of `List` for type annotation
+bad.py:6:5: F841 Local variable `label` is assigned to but never used
+bad.py:7:25: F821 Undefined name `missing`
+Found 5 errors.
+[*] 2 fixable with the `--fix` option (1 hidden fix can be enabled with the `--unsafe-fixes` option).
+
+[check] exit 1

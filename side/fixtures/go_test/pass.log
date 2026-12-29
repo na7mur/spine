@@ -1,0 +1,6 @@
+[check] run: go test ./price/...
+[check] title Go · Tests
+[check] receipt
+ok  	example.com/shop/price	(cached)
+
+[check] exit 0

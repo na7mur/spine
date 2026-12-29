@@ -1,0 +1,5 @@
+[check] run: npx jest tests/ok.test.js
+[check] title Shop · Tests
+[check] receipt
+
+[check] exit 0

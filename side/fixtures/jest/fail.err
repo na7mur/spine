@@ -1,0 +1,55 @@
+FAIL tests/cart.test.js
+  ● cart › adds items
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 4
+
+      1 | const { total, first } = require('../src/cart');
+      2 | describe('cart', () => {
+    > 3 |   test('adds items', () => { expect(total([1, 2])).toBe(3); });
+        |                                                    ^
+      4 |   test('is zero when empty', () => { expect(total([])).toBe(0); });
+      5 |   test('first price', () => { expect(first([])).toBe(1); });
+      6 |   test('fine', () => { expect(1).toBe(1); });
+
+      at Object.toBe (tests/cart.test.js:3:52)
+
+  ● cart › is zero when empty
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 0
+    Received: 1
+
+      2 | describe('cart', () => {
+      3 |   test('adds items', () => { expect(total([1, 2])).toBe(3); });
+    > 4 |   test('is zero when empty', () => { expect(total([])).toBe(0); });
+        |                                                        ^
+      5 |   test('first price', () => { expect(first([])).toBe(1); });
+      6 |   test('fine', () => { expect(1).toBe(1); });
+      7 | });
+
+      at Object.toBe (tests/cart.test.js:4:56)
+
+  ● cart › first price
+
+    TypeError: Cannot read properties of undefined (reading 'price')
+
+      1 | function total(items) { return items.reduce((a, b) => a + b, 1); }
+    > 2 | function first(items) { return items[0].price; }
+        |                                         ^
+      3 | module.exports = { total, first };
+      4 |
+
+      at price (src/cart.js:2:41)
+      at Object.first (tests/cart.test.js:5:38)
+
+PASS tests/ok.test.js
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       3 failed, 2 passed, 5 total
+Snapshots:   0 total
+Time:        0.264 s, estimated 1 s
+Ran all test suites matching /tests/i.

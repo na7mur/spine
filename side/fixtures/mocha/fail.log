@@ -1,0 +1,43 @@
+[check] run: npx mocha mo
+[check] title Shop · Run
+[check] receipt
+
+
+  cart
+    1) adds items
+    2) first price
+    ✔ fine
+
+  ok
+    ✔ works
+
+
+  2 passing (4ms)
+  2 failing
+
+  1) cart
+       adds items:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+4 !== 3
+
+      + expected - actual
+
+      -4
+      +3
+      
+      at Context.<anonymous> (mo/cart.spec.js:4:41)
+      at process.processImmediate (node:internal/timers:484:21)
+
+  2) cart
+       first price:
+     TypeError: Cannot read properties of undefined (reading 'price')
+      at first (src/cart.js:2:41)
+      at Context.<anonymous> (mo/cart.spec.js:5:54)
+      at process.processImmediate (node:internal/timers:484:21)
+
+
+
+
+[check] exit 2

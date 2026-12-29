@@ -387,6 +387,32 @@ def from_reader(log: Path) -> dict | None:
     return view if isinstance(view, dict) and view.get("state") in ("passed", "stopped", "unsure", "ended") else None
 
 
+def side_build() -> "Path | None":
+    """`spine-side`, the side build (the `side` folder): readers for tools the monitor does not know yet.  It is not
+    part of an install; it is there only when somebody built it, or named it in SPINE_SIDE (`off` leaves it out)."""
+    if os.environ.get("SPINE_SIDE", "").strip().lower() == "off":
+        return None
+    names = ("spine-side.exe", "spine-side")
+    places = [os.environ.get("SPINE_SIDE"), *(HERE / n for n in names),
+              *(HERE / "side" / "target" / "release" / n for n in names)]
+    return next((Path(p) for p in places if p and Path(p).is_file()), None)
+
+
+def from_side(log: Path) -> dict | None:
+    """What the side build makes of the finished log: the monitor's answer with a `side` part.  It can name failures
+    and take a pass back; nothing it says can turn a failure into a pass.  Its trouble is never the run's."""
+    exe = side_build()
+    if not exe:
+        return None
+    try:
+        said = subprocess.run([str(exe), "read", str(log)], capture_output=True, timeout=30, creationflags=NO_WINDOW).stdout
+        view = json.loads(said.decode("utf-8", "replace"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    good = isinstance(view, dict) and view.get("state") in ("passed", "stopped", "unsure", "ended")
+    return view if good and isinstance(view.get("side"), dict) else None
+
+
 def tree_state(folder: str) -> str:
     """A fingerprint of the code as it is now; empty outside git.  Finished steps only count while it is the same."""
     out = b""
@@ -1154,9 +1180,16 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
         pass                                        # Spine's own trouble never changes how the command ended
     steps, failures = reached(log)
     # Asked before anything is recorded: the monitor reads more than this script does.
-    seen = {} if stopped else from_monitor(log.name) or from_reader(log) or {}
+    seen = {} if stopped else from_monitor(log.name) or {}
+    extra = {} if stopped else from_side(log) or {}
+    seen = seen or extra or ({} if stopped else from_reader(log) or {})
+    side = extra.get("side") or {}
+    named = [line[:400] for line in side["lines"] if isinstance(line, str)][:12] if isinstance(side.get("lines"), list) else []
     if not code and not unproven and seen.get("state") in ("unsure", "stopped", "ended"):
-        wrong = unproven = str(seen.get("diagnosis", {}).get("why") or "The monitor saw a failure in the output.")
+        wrong = unproven = str(seen.get("diagnosis", {}).get("why") or side.get("against_a_pass")
+                               or "The monitor saw a failure in the output.")
+    if not code and not unproven and side.get("against_a_pass"):
+        wrong = unproven = str(side["against_a_pass"])      # a reader can only ever take a pass back
     # The state is taken again: a build may write files, and what was built is what counts.
     # An unproven run is not a passed one, and none of its steps count as done.
     entry.update(done=[] if unproven else list(dict.fromkeys((done or []) + steps)), failed=failures,
@@ -1175,7 +1208,18 @@ def run_watched(folder: str, command: list[str] | str, name: str = "", done: lis
     for line in seen.get("details", {}).get("summaries", [])[-3:]:
         print(line)
     told = seen.get("diagnosis")
-    if code and told:
+    if (code or unproven) and named:
+        # A reader of the side build named what failed, where and why: that is shorter than the end of the output.
+        if code and told and not told["why"].startswith("A step stopped with an error"):
+            print(f"WHY: {told['why']}\nNEXT: {told['next']}")
+        # A doubt already given as the reason is not said twice.
+        rest = [line for line in named if not (unproven and line.endswith(unproven))]
+        if rest:
+            print("\n".join(rest))
+        fix = seen_failure(told["why"]) if code and told else ""
+        if fix:
+            print(f"SEEN BEFORE. What fixed it: {fix}")
+    elif code and told:
         # A reason with no lines to show for it is not enough to act on: the end of each stream goes with it.
         shown = digest(told["lines"]) or [x for path in (log, log.with_suffix(".err")) for x in why_lines(path)]
         print("\n".join([f"WHY: {told['why']}", f"NEXT: {told['next']}"] + shown))

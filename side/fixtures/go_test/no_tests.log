@@ -1,0 +1,6 @@
+[check] run: go test ./empty/
+[check] title Go · Tests
+[check] receipt
+?   	example.com/shop/empty	[no test files]
+
+[check] exit 0

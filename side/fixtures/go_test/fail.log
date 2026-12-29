@@ -1,0 +1,32 @@
+[check] run: go test ./...
+[check] title Go · Tests
+[check] receipt
+--- FAIL: TestTotal (0.00s)
+    cart_test.go:7: Total = 4, want 3
+--- FAIL: TestEmpty (0.00s)
+    --- FAIL: TestEmpty/no_items (0.00s)
+        cart_test.go:14: Total(nil) = 1, want 0
+--- FAIL: TestFirst (0.00s)
+panic: runtime error: index out of range [0] with length 0 [recovered, repanicked]
+
+goroutine 20 [running]:
+testing.tRunner.func1.2({0x6cb950, 0x19d5cd4be0d8})
+	/usr/local/go1.27.5/src/testing/testing.go:2125 +0x232
+testing.tRunner.func1()
+	/usr/local/go1.27.5/src/testing/testing.go:2128 +0x329
+panic({0x6cb950?, 0x19d5cd4be0d8?})
+	/usr/local/go1.27.5/src/runtime/panic.go:859 +0x125
+example.com/shop/cart.First(...)
+	/work/go/cart/cart.go:11
+example.com/shop/cart.TestFirst(0x19d5cd4ac908?)
+	/work/go/cart/cart_test.go:20 +0xa
+testing.tRunner(0x19d5cd4ac908, 0x6d71a0)
+	/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go1.27.5/src/testing/testing.go:2260 +0x4d4
+FAIL	example.com/shop/cart	0.005s
+?   	example.com/shop/empty	[no test files]
+ok  	example.com/shop/price	(cached)
+FAIL
+
+[check] exit 1

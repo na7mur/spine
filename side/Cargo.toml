@@ -1,0 +1,26 @@
+# Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
+# Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
+#
+# The side build: a second, small program beside Spine that reads the output of tools Spine itself does not
+# know yet.  It is not part of the installer or of a release.  Build it with
+#   cargo build --release --manifest-path side/Cargo.toml
+[package]
+name = "spine-side"
+version = "0.1.0"
+edition = "2021"
+description = "Readers for tools Spine does not know yet: one small file each"
+license-file = "../LICENSE"
+publish = false
+build = "build.rs"
+
+# A project of its own: Spine's own build, lock file and release never see it.
+[workspace]
+
+[dependencies]
+spine = { path = ".." }
+regex = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = true

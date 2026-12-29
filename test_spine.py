@@ -928,12 +928,13 @@ class NoWindow(unittest.TestCase):
 
     def setUp(self):
         self.folder = tempfile.mkdtemp()
-        self.real = (check.from_monitor, check.from_reader, check.reader, check.running, check.HERE)
+        self.real = (check.from_monitor, check.from_reader, check.reader, check.running, check.HERE, check.from_side)
         check.from_monitor = lambda name: None
+        check.from_side = lambda log: None           # these are about spine-read alone
         self.addCleanup(self.restore)
 
     def restore(self):
-        check.from_monitor, check.from_reader, check.reader, check.running, check.HERE = self.real
+        check.from_monitor, check.from_reader, check.reader, check.running, check.HERE, check.from_side = self.real
 
     def said(self, code: str, name: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -1006,6 +1007,91 @@ class Versions(unittest.TestCase):
         self.assertEqual(re.findall(r"(?:FILE|PRODUCT)VERSION (\d+,\d+,\d+),0", build), [version.replace(".", ",")] * 2)
         self.assertIn(f'#define Version "{version}"', read("installer/spine.iss"))
         self.assertIn(f'version="{version}.0"', read("assets/spine.manifest"))
+
+
+class SideBuild(unittest.TestCase):
+    """The side build beside Spine: its readers name what failed, and can only ever take a pass back."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.real = (check.from_monitor, check.from_reader, check.from_side, check.side_build)
+        check.from_monitor = lambda name: None
+        check.from_reader = lambda log: None
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        check.from_monitor, check.from_reader, check.from_side, check.side_build = self.real
+
+    def said(self, code: str, name: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = check.run_watched(self.folder, [sys.executable, "-c", code], name)
+        return result, out.getvalue()
+
+    def test_what_a_reader_named_is_shown_instead_of_the_end_of_the_output(self):
+        check.from_side = lambda log: {
+            "state": "stopped", "diagnosis": {"why": "A step stopped.", "next": "Read on.", "lines": []},
+            "side": {"lines": ["jest: 1 failed of 5", "  cart adds (cart.test.js:3): expected 3, received 4"]}}
+        result, text = self.said("print('a long tail nobody needs'); raise SystemExit(1)", "named")
+        self.assertEqual(result, 1)
+        self.assertIn("WHY: A step stopped.\nNEXT: Read on.\njest: 1 failed of 5\n"
+                      "  cart adds (cart.test.js:3): expected 3, received 4", text)
+        self.assertNotIn("a long tail nobody needs", text)
+
+    def test_a_reader_takes_a_pass_back(self):
+        check.from_side = lambda log: {"state": "unsure", "side": {
+            "against_a_pass": "The output of jest shows 1 failed test(s).", "lines": ["jest: 1 failed"]}}
+        result, text = self.said("print('fine')", "vetoed")
+        self.assertEqual(result, 2)
+        self.assertIn("NOT A PASS: The output of jest shows 1 failed test(s).\njest: 1 failed", text)
+        # Also when the verdict itself came from the running monitor and was a pass.
+        check.from_monitor = lambda name: {"state": "passed"}
+        result, text = self.said("print('fine')", "vetoed-too")
+        self.assertEqual(result, 2)
+
+    def test_nothing_it_says_turns_a_failure_into_a_pass(self):
+        check.from_side = lambda log: {"state": "passed", "side": {"against_a_pass": None, "lines": [], "failures": 0}}
+        result, text = self.said("print('the only clue'); raise SystemExit(3)", "failed")
+        self.assertEqual(result, 1)
+        self.assertIn("exit 3", text)
+        self.assertIn("the only clue", text)
+        check.from_monitor = lambda name: {"state": "unsure", "diagnosis": {"why": "No tests ran."}}
+        result, text = self.said("print(1)", "doubted")
+        self.assertEqual(result, 2)
+        self.assertIn("NOT A PASS: No tests ran.", text)
+
+    def test_a_side_build_that_is_missing_or_broken_changes_nothing(self):
+        log = Path(self.folder) / "x.log"
+        check.side_build = lambda: None
+        self.assertIsNone(check.from_side(log))
+        check.side_build = lambda: Path(self.folder) / "not-a-program"
+        self.assertIsNone(check.from_side(log))
+        check.side_build = lambda: Path(sys.executable)     # a program that does not answer as the side build does
+        self.assertIsNone(check.from_side(log))
+        for odd in ({"state": "passed", "side": {"lines": "not a list", "against_a_pass": ""}},
+                    {"state": "passed", "side": {"lines": [7, None]}}):
+            check.from_side = lambda log, odd=odd: odd
+            result, text = self.said("print('ok')", "odd")
+            self.assertEqual(result, 0)
+
+    def test_the_real_side_build_reads_a_tool_the_monitor_does_not_know(self):
+        if not check.side_build():
+            self.skipTest("the side build is not built here: cargo build --release --manifest-path side/Cargo.toml")
+        script = Path(self.folder) / "lint.py"
+        script.write_text("import sys\nsys.stdout.reconfigure(encoding='utf-8')\n"
+                          "print('\\n/work/a.js\\n  1:5  error  Unexpected thing  no-undef\\n')\n"
+                          "print('\\u2716 1 problem (1 error, 0 warnings)\\n')\nsys.exit(int(sys.argv[1]))\n", "utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = check.run_watched(self.folder, [sys.executable, str(script), "1"], "lint")
+        self.assertEqual(result, 1)
+        self.assertIn("eslint: 1 problem(s)\n  no-undef (/work/a.js:1): Unexpected thing", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = check.run_watched(self.folder, [sys.executable, str(script), "0"], "lint-0")
+        self.assertEqual(result, 2)
+        self.assertIn("NOT A PASS: The output of eslint shows 1 problem(s), but the command still reported success.",
+                      out.getvalue())
 
 
 if __name__ == "__main__":

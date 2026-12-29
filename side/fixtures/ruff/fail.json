@@ -1,0 +1,42 @@
+{
+  "finding": {
+    "doubt": null,
+    "failed": [
+      {
+        "name": "F401",
+        "place": "bad.py:1",
+        "reason": "`os` imported but unused"
+      },
+      {
+        "name": "UP035",
+        "place": "bad.py:2",
+        "reason": "`typing.List` is deprecated, use `list` instead"
+      },
+      {
+        "name": "UP006",
+        "place": "bad.py:5",
+        "reason": "Use `list` instead of `List` for type annotation"
+      },
+      {
+        "name": "F841",
+        "place": "bad.py:6",
+        "reason": "Local variable `label` is assigned to but never used"
+      },
+      {
+        "name": "F821",
+        "place": "bad.py:7",
+        "reason": "Undefined name `missing`"
+      }
+    ],
+    "failures": 5,
+    "ran": null
+  },
+  "prints": [
+    "ruff: 5 problem(s)",
+    "  F401 (bad.py:1): `os` imported but unused",
+    "  UP035 (bad.py:2): `typing.List` is deprecated, use `list` instead",
+    "  UP006 (bad.py:5): Use `list` instead of `List` for type annotation",
+    "  F841 (bad.py:6): Local variable `label` is assigned to but never used",
+    "  F821 (bad.py:7): Undefined name `missing`"
+  ]
+}

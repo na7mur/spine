@@ -1,0 +1,7 @@
+[check] run: go test ./...
+[check] title Gobad · Tests
+[check] receipt
+FAIL	example.com/shop/cart [build failed]
+FAIL
+
+[check] exit 1
