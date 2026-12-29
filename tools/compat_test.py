@@ -145,7 +145,7 @@ try:
     said, _ = c_d.call("service", action="stop")
     check(said["ok"] and not said["up"] and not up(), "service stop ends an old monitor")
     said, _ = c_d.call("service", action="start")
-    check(said["ok"] and said["up"] and up().get("control") == 1, "service start brings the new one")
+    check(said["ok"] and said["up"] and up().get("control", 0) >= 1, "service start brings the new one")
     c_d.close()
     stop(NEW, env_d)
 finally:

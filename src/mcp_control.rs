@@ -193,17 +193,31 @@ impl Mcp {
         };
         // Reading, stopping and waiting keep working whatever the versions: only what would start or change something
         // is held back when the two share no version.
+        let apart = |code: &str| {
+            let mut out = failed(code);
+            out["need"] = json!(NEED);
+            out["monitor"] = json!(health["version"]);
+            out["connector"] = json!(env!("CARGO_PKG_VERSION"));
+            out
+        };
         let speaks = match negotiate(&health) {
             Ok(level) => level,
-            Err(code) if matches!(name, "run_start" | "label" | "window") => {
-                let mut out = failed(code);
-                out["need"] = json!(NEED);
-                out["monitor"] = json!(health["version"]);
-                out["connector"] = json!(env!("CARGO_PKG_VERSION"));
-                return out;
+            Err(code) if matches!(name, "run_start" | "label" | "window") => return apart(code),
+            Err(code) => {
+                let said = self.ask_monitor(name, a, 0, &health);
+                // One from before these tools has no such page at all: the versions are the reason, not a bad answer.
+                return if said["error"] == "garbled" {
+                    apart(code)
+                } else {
+                    said
+                };
             }
-            Err(_) => 0,
         };
+        self.ask_monitor(name, a, speaks, &health)
+    }
+
+    /// The question itself, to a monitor that answers; `speaks` is the version both know, 0 for none.
+    fn ask_monitor(&self, name: &str, a: &Value, speaks: u64, health: &Value) -> Value {
         let text = |k: &str| a[k].as_str().unwrap_or("").to_string();
         match name {
             "run_start" => {
