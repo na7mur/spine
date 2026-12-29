@@ -428,7 +428,7 @@ impl Mcp {
         }
         if let Some(exe) = std::env::current_exe().ok().map(installed) {
             let _ = Command::new(exe)
-                .arg("--background")
+                .args(["--background", "--unless-stopped"])
                 .creation_flags(NO_WINDOW)
                 .spawn();
         }
@@ -437,6 +437,10 @@ impl Mcp {
             std::thread::sleep(Duration::from_millis(300));
             if ours() {
                 return true;
+            }
+            // Stop was pressed just now: the start above ends by itself.
+            if self.stopped_on_purpose() {
+                return false;
             }
         }
         false

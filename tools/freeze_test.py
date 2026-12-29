@@ -171,6 +171,13 @@ def main():
         c.call(name, **args)
         slowest = max(slowest, c.took)
     check(slowest < 2.0 and not up(), f"stopped on purpose: every tool answers at once (slowest {slowest:.2f}s) and starts nothing")
+    # A start nobody asked for (a session's call that found Spine just gone) can still be on its way when Stop is pressed.
+    late = subprocess.Popen([str(EXE), "--background", "--unless-stopped"], env=ENV)
+    for _ in range(50):
+        if late.poll() is not None or up():
+            break
+        time.sleep(0.1)
+    check(late.poll() is not None and not up(), "a start that nobody asked for does not undo a Stop")
     c.call("service", action="start")
     check(up(), "and start brings it back")
     cli("--allow", str(PROJ))
@@ -280,6 +287,10 @@ def main():
             longest = max(longest, took)
             if not said.get("ok"):
                 errors.append(f"round {i} {action}: {said}")
+            elif action == "stop":
+                time.sleep(0.7)
+                if up():
+                    errors.append(f"round {i}: Spine came back by itself after a stop")
         time.sleep(0.2)
     stop_all.set()
     [t.join(timeout=60) for t in threads]

@@ -430,8 +430,11 @@ impl Mcp {
         let Some(exe) = self.exe() else {
             return failed("no_program");
         };
+        // A Stop that comes after this one wins, even when this start is still on its way.
+        let cleared = !self.stopped_on_purpose();
         let _ = Command::new(exe)
             .arg("--background")
+            .args(cleared.then_some("--unless-stopped"))
             .creation_flags(NO_WINDOW)
             .spawn();
         for _ in 0..60 {

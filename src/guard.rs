@@ -143,7 +143,7 @@ pub fn watch(pid: u32, data: &Path) {
     note_restart(data, at);
     log(data, "Spine stopped by itself; the guard started it again.");
     let _ = std::process::Command::new(exe)
-        .arg("--background")
+        .args(["--background", "--unless-stopped"])
         .creation_flags(NO_WINDOW)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

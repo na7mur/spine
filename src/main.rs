@@ -2,7 +2,7 @@
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 //! Spine: a tiny local service (127.0.0.1 only) that watches builds and tests.
 //!
-//! `spine` opens the window; `--background` runs without one; `--stop` ends it.
+//! `spine` opens the window; `--background` runs without one (with `--unless-stopped`: not after a Stop); `--stop` ends it.
 //! GET /status  /runs  /errors/latest  /slow  /view  /events (SSE)  /health  /  (the page)
 #![windows_subsystem = "windows"]
 
@@ -868,6 +868,11 @@ fn main() {
         }
         return;
     }
+    // Started because something found no Spine, not because anybody asked for it: a Stop that came first counts.
+    let unwanted = || wanted("--unless-stopped") && data.join("stopped").exists();
+    if unwanted() {
+        return;
+    }
     // Two started at the same moment must not become two monitors: the second waits for the first and uses it.
     if fixed.is_none() && !monitor_core::gdi::first("Local\\SpineMonitor") {
         for _ in 0..50 {
@@ -899,6 +904,10 @@ fn main() {
     // One monitor to a data folder, whatever port or session it is in: two would write the same files.
     if !own_data_folder(&data) {
         std::process::exit(0);
+    }
+    // Asked again now that the last monitor is surely gone: it wrote its mark before it ended.
+    if unwanted() {
+        return;
     }
     let _ = std::fs::write(data.join("port"), port.to_string());
     let _ = std::fs::remove_file(data.join("stopped"));
