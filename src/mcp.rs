@@ -85,8 +85,9 @@ fn allow_hint(command: &str) -> String {
 /// A driving tool's answer, scrubbed like every other, except the one line that has to work when pasted: the
 /// `spine --allow ...` command, and the hint that repeats it.  That command names only the folder the caller itself
 /// asked to run in (and the project it belongs to), with the user's profile written as `$env:USERPROFILE`, so it
-/// tells the caller nothing new; with its folder scrubbed away it could not be run at all.  It is put back only when
-/// it is that command and nothing else.
+/// tells the caller little new; with its folder scrubbed away it could not be run at all.  It is put back only when
+/// it is that command and nothing else.  The command names the real folder (a worktree's project, a link's target),
+/// which can hold a word the user asked to keep hidden: then nothing is put back, and the hint says what to do.
 fn scrub_answer(said: Value, hidden: &[String]) -> Value {
     let command = said["command_for_the_user"]
         .as_str()
@@ -94,8 +95,13 @@ fn scrub_answer(said: Value, hidden: &[String]) -> Value {
         .map(str::to_string);
     let mut out = scrub_all(said, hidden);
     if let Some(command) = command {
-        out["hint"] = json!(allow_hint(&command));
-        out["command_for_the_user"] = json!(command);
+        let lower = command.to_lowercase();
+        if hidden.iter().any(|w| lower.contains(&w.to_lowercase())) {
+            out["hint"] = json!("Only the user can allow this, once. The folder's name holds a word they keep hidden, so the command cannot be written out here: they run `spine --allow` with that folder themselves, in PowerShell. Do not run it yourself.");
+        } else {
+            out["hint"] = json!(allow_hint(&command));
+            out["command_for_the_user"] = json!(command);
+        }
     }
     out
 }
@@ -1086,10 +1092,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("my app"));
-        let out = scrub_answer(said, &["app".to_string()]);
+        let out = scrub_answer(said.clone(), &["elsewhere".to_string()]);
         assert_eq!(out["command_for_the_user"], command);
         assert!(out["hint"].as_str().unwrap().ends_with(command), "{out}");
         assert_eq!(out["log"], "<path>");
+        // A folder whose name holds a word the user keeps hidden stays hidden, in the command and in the hint.
+        let out = scrub_answer(said, &["APP".to_string()]);
+        let all = out.to_string();
+        assert!(
+            !all.contains("my app") && !all.contains("work trees"),
+            "{all}"
+        );
+        assert!(
+            out["hint"].as_str().unwrap().contains("keep hidden"),
+            "{all}"
+        );
         // Only that command is let through: anything else under the same key is scrubbed like the rest.
         for other in [
             r"C:\Users\someone\notes.txt",
