@@ -72,7 +72,7 @@ jobs:
           - part: update
             run: |
               update_keeps_connector.py target\release\spine.exe old\unpacked\spine\spine.exe
-              compat_test.py target\release\spine.exe old\unpacked\spine\spine.exe
+              compat_test.py target\release\spine.exe old\0.7.1\unpacked\spine\spine.exe
           - part: verdicts
             run: |
               no_false_pass.py target\release\spine.exe
@@ -113,6 +113,10 @@ jobs:
           gh release download --repo na7mur/spine --pattern Spine-Setup.exe --pattern spine-windows.zip --dir old
           if ($LASTEXITCODE) { exit 1 }
           Expand-Archive old\spine-windows.zip old\unpacked
+          # The last one from before Claude could start runs: an old connector or monitor is told apart by it.
+          gh release download v0.7.1 --repo na7mur/spine --pattern spine-windows.zip --dir old\0.7.1
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive old\0.7.1\spine-windows.zip old\0.7.1\unpacked
       - name: ${{ matrix.part }}
         shell: pwsh
         env:

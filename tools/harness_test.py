@@ -309,7 +309,7 @@ def main():
     git("add", "-A")
     git("commit", "-qm", "x")
     check("Allowed" in cli("--allow", str(repo), "--any-command", "--worktrees", str(trees)), "the person approves the project and its work folder once")
-    check(str(trees) in cli("--allowed"), "--allowed lists the work folder")
+    check(str(trees.resolve()) in cli("--allowed"), "--allowed lists the work folder")
     python_check("trust", "--in", str(repo))
 
     def start_in(folder, **kw):
