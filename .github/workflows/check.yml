@@ -65,15 +65,37 @@ jobs:
       fail-fast: false
       matrix:
         # Each part on a PC of its own: several are about timing, and would only disturb one another.
-        part:
-          - installer
-          - update
-          - verdicts
-          - calls
-          - control
-          - freeze
-          - page
-          - windows
+        include:
+          - part: installer
+            run: installer_test.py out\Spine-Setup.exe old\Spine-Setup.exe
+          - part: update
+            run: |
+              update_keeps_connector.py target\release\spine.exe old\unpacked\spine\spine.exe
+              compat_test.py target\release\spine.exe old\unpacked\spine\spine.exe
+          - part: verdicts
+            run: |
+              no_false_pass.py target\release\spine.exe
+              win_081_test.py target\release\spine.exe
+          - part: calls
+            run: |
+              harness_test.py target\release\spine.exe
+              guard_test.py target\release\spine.exe
+          - part: control
+            run: |
+              control_test.py target\release\spine.exe --windows
+              github_card_test.py target\release\spine.exe
+          - part: freeze
+            run: freeze_test.py target\release\spine.exe --windows
+          - part: page
+            run: |
+              slow_clients_test.py target\release\spine.exe
+              secrets_http_test.py target\release\spine.exe
+              headers_test.py target\release\spine.exe
+              theme_test.py target\release\spine.exe
+          - part: windows
+            run: |
+              click_through.py target\release\spine.exe pictures\clicks
+              captures.py target\release\spine.exe pictures\looks
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,33 +109,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download --repo na7mur/spine --dir old
+          gh release download --repo na7mur/spine --pattern Spine-Setup.exe --pattern spine-windows.zip --dir old
           if ($LASTEXITCODE) { exit 1 }
           Expand-Archive old\spine-windows.zip old\unpacked
       - name: ${{ matrix.part }}
         shell: pwsh
         env:
-          PART: ${{ matrix.part }}
+          RUN: ${{ matrix.run }}
           SPINE_THROWAWAY_PC: "1"
         run: |
-          $new = 'target\release\spine.exe'; $old = 'old\unpacked\spine\spine.exe'
-          $steps = @{
-            installer = @(, @('installer_test.py', 'out\Spine-Setup.exe', 'old\Spine-Setup.exe'))
-            update    = @(@('update_keeps_connector.py', $new, $old), @('compat_test.py', $new, $old))
-            verdicts  = @(@('no_false_pass.py', $new), @('win_081_test.py', $new))
-            calls     = @(@('harness_test.py', $new), @('guard_test.py', $new))
-            control   = @(@('control_test.py', $new, '--windows'), @('github_card_test.py', $new))
-            freeze    = @(, @('freeze_test.py', $new, '--windows'))
-            page      = @(@('slow_clients_test.py', $new), @('secrets_http_test.py', $new), @('headers_test.py', $new), @('theme_test.py', $new))
-            windows   = @(@('click_through.py', $new, 'pictures\clicks'), @('captures.py', $new, 'pictures\looks'))
-          }[$env:PART]
-          if ($env:PART -eq 'verdicts') { python -m pip install -q pytest==9.2.0 pytest-xdist==3.9.0 }
+          python -m pip install -q pytest==9.2.0 pytest-xdist==3.9.0
+          if ($LASTEXITCODE) { exit 1 }
           $bad = @()
-          foreach ($step in $steps) {
-            $script, $rest = $step
-            "=== $script ==="
-            python "tools\$script" @rest
-            if ($LASTEXITCODE) { $bad += $script }
+          foreach ($line in $env:RUN.Trim() -split "`n") {
+            "=== $line"
+            cmd /c "python tools\$line"
+            if ($LASTEXITCODE) { $bad += ($line -split ' ')[0] }
           }
           if ($bad) { "FAILED: $($bad -join ', ')"; exit 1 }
       - uses: actions/upload-artifact@v4
