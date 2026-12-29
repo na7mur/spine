@@ -67,7 +67,7 @@ too). After you press Stop, Spine stays stopped until Claude calls the service t
 
 **A refusal gives you the command (0.9.3).** When a run is refused because its folder or worktree is not allowed yet, the answer holds `command_for_the_user`: the exact `spine --allow ...` line, with the project and the worktree folder filled in, to paste into PowerShell once. Claude is told not to run it.
 
-**After an update, restart Spine once (0.9.3).** A Spine started by the installer inherits a Windows protection (Redirection Guard) that refuses linked programs such as rustup's `cargo`; runs of them end at once with "The system cannot execute the specified program". Restart Spine (the `service` tool's `restart`, or Quit and open it again) and it is gone.
+**A program that will not start (0.9.3 and older).** Installers up to 0.9.3 started Spine with a Windows protection (Redirection Guard) that refuses linked programs such as rustup's `cargo`; runs of them end at once with "The system cannot execute the specified program". The 0.9.4 installer no longer passes it on. If you still see it right after updating from an older version, restart Spine once (the `service` tool's `restart`, or Quit and open it again) and it is gone.
 
 **Test counts (0.9.3).** `build_status`, `run_wait` and `wait_for_first_error` answer with `tests: {passed, failed, ran}` when the run counted tests.
 

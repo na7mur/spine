@@ -6,10 +6,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/windows-dark.png">
-  <img alt="Spine 0.9.3: the main window listing three tasks, a window for a running build with its steps, and a window for a failed run showing the first error" src="docs/windows-white.png">
+  <img alt="Spine: the main window listing three tasks, a window for a running build with its steps, and a window for a failed run showing the first error" src="docs/windows-white.png">
 </picture>
 
-Spine 0.9.3 with demo data. Light or dark follows your Windows setting.
+Spine with demo data. Light or dark follows your Windows setting.
 
 ## What you get
 
@@ -33,7 +33,7 @@ python "$env:LOCALAPPDATA\Programs\Spine\check.py" run --in C:\code\my-project -
 
 It prints only the outcome, and the window shows the run live. Uninstall from Windows **Installed apps**.
 
-After an update, restart Spine once (Quit it and open it again) if you build Rust projects: the installer starts the new Spine with a Windows protection that stops `cargo` from running, and a run that hits it says so.
+Coming from 0.9.3 or older and building Rust projects? If a run ends at once with "The system cannot execute the specified program", quit Spine and open it once. Installers up to 0.9.3 started Spine with a Windows protection that stops `cargo` from running; 0.9.4 no longer does.
 
 ## How it works
 

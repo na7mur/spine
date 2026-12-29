@@ -44,7 +44,8 @@ def measures(text: str) -> tuple[dict[str, tuple[str, str, int]], int]:
     # pytest --durations=N
     for m in re.finditer(r"^(\d+\.\d+)s (call|setup|teardown)\s+(\S+)", text, re.M):
         keep("test", f"{m[3]} [{m[2]}]", float(m[1]) * 1000)
-    for m in re.finditer(r"^\s*Finished .* in (?:(\d+)m )?(\d+\.\d+)s", text, re.M):
+    # "in 4.20s", and from a minute on "in 1m 05s".
+    for m in re.finditer(r"^\s*Finished .* in (?:(\d+)m )?(\d+(?:\.\d+)?)s", text, re.M):
         keep("cargo", "cargo", (int(m[1] or 0) * 60 + float(m[2])) * 1000)
     for m in re.finditer(r"^\[spine-io\] ms=(\d+)", text, re.M):
         keep("io", "io", int(m[1]))

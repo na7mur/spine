@@ -36,6 +36,12 @@ class Slowness(unittest.TestCase):
         fixed = self.run_once(5, 3100, 0.5, verify=f"{4:016x}.1")
         self.assertEqual(fixed["verify"]["result"], "better")
 
+    def test_a_cargo_build_of_more_than_a_minute_is_measured(self):
+        said = "    Finished `release` profile [optimized] target(s) in {}\n"
+        for text, ms in (("4.20s", 4200), ("1m 05s", 65_000), ("61m 00s", 3_660_000)):
+            (signal, _, value), = slowness.measures(said.format(text))[0].values()
+            self.assertEqual((signal, value), ("cargo", ms), text)
+
     def test_a_failed_run_is_never_a_baseline(self):
         for n in range(1, 4):
             self.run_once(n, 3000, 0.5, code=1)
