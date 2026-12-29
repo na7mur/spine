@@ -3,6 +3,7 @@
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
 ## Not released yet
+- **The status line loads in the newest Claude Code.** Claude Code 2.1.358 refused Spine's indicator at start ("spine-indicator: hooks module did not load ... `$` is passed to `send`, which is not a function declared at the top of this file"), so there was no Spine line above the chat box and no panel. The function now sits at the top of the file, and a test keeps it that way.
 - **A Rust compile error is shown when the Spine window is not there.** `check.py` printed only the last lines, and cargo can write its warnings after the error, so the error itself was left out.
 
 ## 0.9.3

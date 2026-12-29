@@ -25,4 +25,17 @@ assert.equal(watchedAfter('pytest -q', false, true), false)
 assert.equal(watchedAfter('ls', false, true), true)
 assert.equal(watchedAfter('npm test', false, true), false)
 assert.equal(watchedAfter('dotnet test', false, true), false)
-console.log('indicator: ok')
+
+
+// Claude Code refuses to load a hooks file that hands `$` to a function declared inside another one (2.1.358 said
+// so three times and the status line never appeared).  `$` may go only to a function declared at the top of the
+// file or imported.
+import { readFileSync } from 'node:fs'
+const source = readFileSync(new URL('../mod/spine-indicator/hooks/register.tsx', import.meta.url), 'utf8')
+const allowed = new Set()
+for (const found of source.matchAll(/^import \{([^}]*)\} from /gm)) for (const name of found[1].split(',')) allowed.add(name.trim())
+for (const found of source.matchAll(/^(?:export )?(?:async )?function (\w+)/gm)) allowed.add(found[1])
+const handed = [...source.matchAll(/([\w.]+)\(\$\s*[,)]/g)].map(found => found[1]).filter(name => name !== 'async')
+assert.ok(handed.includes('send'), 'the check still finds the calls it is for')
+for (const name of handed) assert.ok(allowed.has(name), `$ is handed to ${name}, which is not declared at the top of register.tsx`)
+console.log('indicator loads: ok')

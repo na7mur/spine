@@ -16,8 +16,28 @@ const clock = (epoch: number) => {
 const marks: Record<string, string> = { done: '✓', now: '▶', failed: '✗', todo: '○' }
 const build = BUILD_COMMAND
 
+// Where Spine listens, and the newest to-do list it has not accepted yet: kept until it is, so one made before
+// Spine was found still arrives.
+type Outbox = { port: number; unsent: string }
+
+// At the top of the file, not inside `register`: Claude Code only lets `$` be handed to a function declared here.
+async function send($: any, box: Outbox) {
+  if (!box.port || !box.unsent) return
+  const sent = box.unsent
+  const reply = await $.http
+    .fetch(`http://127.0.0.1:${box.port}/job?d=${sent}`, { method: 'POST', headers: { 'X-Monitor': '1' } })
+    .catch(() => null)
+  let accepted = false
+  try {
+    accepted = !!reply?.ok && JSON.parse(reply.text)?.ok !== false
+  } catch {
+    accepted = !!reply?.ok
+  }
+  if (accepted && box.unsent === sent) box.unsent = ''
+}
+
 export const register: Register = on => {
-  let port = 0
+  const box: Outbox = { port: 0, unsent: '' }
   // Did Spine see the last build or test this session ran?  null: none yet.
   let isWatched: boolean | null = null
   // Where Spine is installed and keeps its data: two lines written when Claude Code was connected.
@@ -27,23 +47,6 @@ export const register: Register = on => {
   // Claude's own to-do list in this session, for the overall progress bar: [id, name, p | i | c].
   let todos: [string, string, string][] = []
   const code = (status: string) => (status === 'completed' ? 'c' : status === 'in_progress' ? 'i' : 'p')
-
-  // The newest to-do list not yet accepted by Spine: kept until it is, so one made before Spine was found still arrives.
-  let unsent = ''
-  const send = async ($: any) => {
-    if (!port || !unsent) return
-    const sent = unsent
-    const reply = await $.http
-      .fetch(`http://127.0.0.1:${port}/job?d=${sent}`, { method: 'POST', headers: { 'X-Monitor': '1' } })
-      .catch(() => null)
-    let accepted = false
-    try {
-      accepted = !!reply?.ok && JSON.parse(reply.text)?.ok !== false
-    } catch {
-      accepted = !!reply?.ok
-    }
-    if (accepted && unsent === sent) unsent = ''
-  }
 
   on('tool.call', async ($, e, next) => {
     const isBuild = (e.tool === 'Bash' || e.tool === 'PowerShell') && build.test(e.command)
@@ -64,12 +67,12 @@ export const register: Register = on => {
           ? todos.filter(t => t[0] !== String(call.taskId))
           : todos.map(t => (t[0] === String(call.taskId) ? [t[0], call.subject ?? t[1], call.status ? code(call.status) : t[2]] : t))
     } else return ran
-    unsent = fitJob(
+    box.unsent = fitJob(
       await $.session.id(),
       (await $.session.cwd()).split(/[\\/]/).filter(Boolean).at(-1) ?? '',
       todos.map(([, name, state]) => [name, state]),
     )
-    await send($)
+    await send($, box)
     return ran
   })
   let isOpen = false
@@ -97,12 +100,13 @@ export const register: Register = on => {
       return 0
     }
     const refresh = async () => {
-      if (!port || (await get(port, '/health'))?.app !== 'spine') port = await find()
+      if (!box.port || (await get(box.port, '/health'))?.app !== 'spine') box.port = await find()
+      const port = box.port
       const status = port ? await get(port, '/status') : null
       const me = await $.session.id()
       // Tells the window this session is running, so it can be picked there.
       if (status) {
-        await send($)
+        await send($, box)
         const hello = JSON.stringify({
           s: me,
           t: (await $.session.cwd()).split(/[\\/]/).filter(Boolean).at(-1) ?? '',
