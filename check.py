@@ -70,7 +70,8 @@ def running() -> bool:
 
 def ensure_running(needed: bool = True):
     """`needed`: the question is for the monitor itself.  A command to run does not need one: it runs and is judged
-    without the window when there is no Spine to start (another system, or a PC where only this script was copied)."""
+    without the window when there is no Spine to start (another system, or a PC where only this script was copied), or
+    when the one that is there does not start."""
     if running():
         return
     if os.environ.get("SPINE_NO_START"):             # started by Spine itself: never bring a stopped Spine back
@@ -81,13 +82,20 @@ def ensure_running(needed: bool = True):
         return
     if not exe:
         raise SystemExit("Put spine.exe beside check.py, or set SPINE_EXE, or start it yourself.")
-    subprocess.Popen([str(exe), "--background"], creationflags=0x00000008 | 0x08000000 if os.name == "nt" else 0,
-                     close_fds=True)
-    for _ in range(40):
-        time.sleep(0.5)
-        if running():
-            return
-    raise SystemExit("The build monitor did not start.")
+    try:
+        began = subprocess.Popen([str(exe), "--background"], creationflags=0x00000008 | 0x08000000 if os.name == "nt" else 0,
+                                 close_fds=True)
+        for _ in range(40):
+            time.sleep(0.5)
+            if running():
+                return
+            if began.poll() is not None:             # it has ended already: there is nothing to wait for
+                break
+    except OSError:                                  # blocked, damaged, or a Windows program on another system
+        pass
+    if needed:
+        raise SystemExit("The build monitor did not start.")
+    print("Spine did not start, so this runs without it: judged by its exit code and its output.", flush=True)
 
 
 def short(view: dict) -> str:
@@ -521,7 +529,10 @@ def reached(log: Path) -> tuple[list[str], list[str]]:
                         steps.append(found[1])
                         continue
                     # A test's name, up to pytest's " - reason"; "FAILED (failures=1)" is unittest's total, not a test.
-                    found = re.match(r"FAILED (?!\()(.+?)(?: - .*)?\s*$", line) or re.match(r"test (\S+) \.\.\. FAILED", line)
+                    # Cargo's documentation tests have spaces in their names: "src/lib.rs - add (line 2)".
+                    found = re.match(r"FAILED (?!\()(.+?)(?: - .*)?\s*$", line) \
+                        or re.match(r"test (\S+)(?: - should panic)? \.\.\. FAILED", line) \
+                        or re.match(r"test (\S+ - .+?) \.\.\. FAILED", line)
                     if found:
                         failed.append(found[1][:300])
         except OSError:
@@ -541,7 +552,8 @@ def narrowed(command: list[str] | str, failed: list[str]) -> list[str] | str:
     tools, listing, _ = tools_of(steps[0][0])
     if tools == ["pytest"] and "--last-failed" not in words:
         return f"{command} --last-failed" if isinstance(command, str) else [*command, "--last-failed"]
-    names = [f for f in failed if re.fullmatch(r"[\w:]+", f)][:30]
+    # Every one of them, or the whole command: a name cargo cannot be given (a documentation test) must not be left out.
+    names = failed if len(failed) <= 30 and all(re.fullmatch(r"[\w:]+", f) for f in failed) else []
     if tools == ["cargo"] and "--" not in steps[0][0] and names:
         return f"{command} -- {' '.join(names)}" if isinstance(command, str) else [*command, "--", *names]
     return command

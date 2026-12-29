@@ -981,6 +981,25 @@ class NoWindow(unittest.TestCase):
         finally:
             os.environ.update({k: v for k, v in kept.items() if v is not None})
 
+    def test_a_command_runs_when_the_spine_that_is_there_does_not_start(self):
+        check.running = lambda: False
+        broken = Path(self.folder) / "spine.exe"
+        broken.write_text("not a program", encoding="utf-8")
+        kept = {k: os.environ.pop(k, None) for k in ("SPINE_EXE", "SPINE_NO_START")}
+        try:
+            for exe in (broken, sys.executable):     # one that cannot start, and one that ends at once
+                os.environ["SPINE_EXE"] = str(exe)
+                began, out = time.time(), io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    check.ensure_running(needed=False)
+                self.assertIn("Spine did not start", out.getvalue())
+                self.assertLess(time.time() - began, 10)
+                with self.assertRaises(SystemExit):
+                    check.ensure_running()
+        finally:
+            os.environ.pop("SPINE_EXE", None)
+            os.environ.update({k: v for k, v in kept.items() if v is not None})
+
     def test_a_passing_tap_run_is_a_pass(self):
         check.from_reader = lambda log: None
         tap = "TAP version 13\n# Subtest: fine\nok 1 - fine\n  ---\n  duration_ms: 1.0\n  ...\n1..1\n# pass 1\n# fail 0"
@@ -1007,6 +1026,14 @@ class Versions(unittest.TestCase):
         self.assertEqual(re.findall(r"(?:FILE|PRODUCT)VERSION (\d+,\d+,\d+),0", build), [version.replace(".", ",")] * 2)
         self.assertIn(f'#define Version "{version}"', read("installer/spine.iss"))
         self.assertIn(f'version="{version}.0"', read("assets/spine.manifest"))
+
+    def test_the_installer_stops_the_old_spine_before_it_opens_the_new_one(self):
+        # tools/installer_test.py proves it on a real Windows; this keeps the order from being lost in between.
+        text = (Path(__file__).resolve().parent / "installer" / "spine.iss").read_text("utf-8")
+        run = text[text.index("\n[Run]"):text.index("\n[UninstallRun]")]
+        self.assertLess(run.index("--stop"), run.index("nowait skipifsilent"))
+        after = text[text.index("procedure CurStepChanged(Step"):text.index("function InitializeUninstall")]
+        self.assertNotIn("--stop", after)
 
 
 class SideBuild(unittest.TestCase):

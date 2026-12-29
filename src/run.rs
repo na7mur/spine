@@ -94,6 +94,82 @@ fn script_crash(log: &str) -> Option<String> {
         })
 }
 
+/// The first panic a Rust program printed: what it said and "file:line".  The message is on the next line; before Rust
+/// 1.73 it stood in quotes before the place.
+fn rust_panic(log: &str) -> Option<(String, String)> {
+    let name = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or(p).to_string();
+    let now =
+        re!(r"(?m)^\s*thread '.*' (?:\(\d+\) )?panicked at ([^'\s].*?):(\d+):\d+:\s*\n[ \t]*(.+)$")
+            .captures(log)
+            .map(|c| (c[3].to_string(), format!("{}:{}", name(&c[1]), &c[2])));
+    let (said, at) = now.or_else(|| {
+        re!(r"(?m)^\s*thread '.*' panicked at '(.+)', (.+?):(\d+):\d+")
+            .captures(log)
+            .map(|c| (c[1].to_string(), format!("{}:{}", name(&c[2]), &c[3])))
+    })?;
+    let said = if said.starts_with("note: run with") {
+        "it gave no message".to_string()
+    } else {
+        cut(said.trim(), 160).to_string()
+    };
+    Some((said, at))
+}
+
+/// An exit code that says how a program broke off, in words: Windows' own codes (Python shows them unsigned, others
+/// negative) and, on other systems, the signal (-11, or 139 from a shell).
+fn broke_off(code: i64) -> Option<&'static str> {
+    Some(match code {
+        -4 | 132 => "crashed: it used an instruction this processor does not have",
+        -6 | 134 => "aborted: it ended itself after a fatal error",
+        -8 | 136 => "crashed: it divided by zero",
+        -9 | 137 => "was killed from outside, often because memory ran out",
+        -11 | 139 => "crashed: it used memory that is not its own",
+        _ => match u32::try_from(code)
+            .ok()
+            .or_else(|| i32::try_from(code).ok().map(|c| c as u32))?
+        {
+            0xC000_0005 => "crashed: it used memory that is not its own",
+            0xC000_001D => "crashed: it used an instruction this processor does not have",
+            0xC000_007B => {
+                "did not start: a DLL it needs is for another kind of program (32 and 64 bit mixed)"
+            }
+            0xC000_0094 => "crashed: it divided by zero",
+            0xC000_00FD => {
+                "crashed: it ran out of stack, usually a function that calls itself without end"
+            }
+            0xC000_0135 => "did not start: a DLL it needs was not found",
+            0xC000_0139 => "did not start: a DLL it needs is another version",
+            0xC000_013A => "was stopped with Ctrl+C or by closing its window",
+            0xC000_0142 => "did not start: a DLL it needs failed to load",
+            0xC000_0374 => "crashed: it damaged its own memory",
+            0xC000_0409 => "aborted: it ended itself after a fatal error",
+            _ => return None,
+        },
+    })
+}
+
+/// "0xC0000005", or "signal 11".
+fn code_name(code: i64) -> String {
+    match code {
+        -64..=-1 => format!("signal {}", -code),
+        129..=192 => format!("signal {}", code - 128),
+        _ => format!("0x{:08X}", code as u32),
+    }
+}
+
+/// How cargo names a test, as people read it: a documentation test is "FILE - ITEM (line N)".
+fn cargo_test(name: &str) -> String {
+    match re!(r"^(\S+) - (?:(.+?) )?\(line (\d+)\)(?: - .+)?$").captures(name) {
+        Some(c) => {
+            let item = c
+                .get(2)
+                .map_or(String::new(), |i| format!(" {}", i.as_str()));
+            format!("doc test{item} ({}:{})", &c[1], &c[3])
+        }
+        None => name.split(" - ").next().unwrap_or(name).to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +390,216 @@ mod tests {
         assert!(
             why.starts_with("Rust did not compile: no method named"),
             "{why}"
+        );
+    }
+
+    #[test]
+    fn a_lint_is_not_called_a_compile_error() {
+        // Real clippy output, shortened.
+        let clippy = fed(&[
+            "    Checking clip v0.1.0 (C:\\work\\clip)",
+            "error: unneeded `return` statement",
+            " --> src\\lib.rs:1:51",
+            "  |",
+            "  = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.90.0/index.html#needless_return",
+            "  = note: `-D clippy::needless-return` implied by `-D warnings`",
+            "error: could not compile `clip` (lib) due to 1 previous error",
+        ])
+        .diagnose()
+        .0;
+        assert_eq!(
+            clippy,
+            "Clippy found a problem: unneeded `return` statement (src\\lib.rs:1:51)"
+        );
+        let rustc = fed(&[
+            "   Compiling lint v0.1.0 (C:\\work\\lint)",
+            "error: unused variable: `y`",
+            " --> src\\lib.rs:1:17",
+            "  = note: `-D unused-variables` implied by `-D warnings`",
+            "error: could not compile `lint` (lib) due to 1 previous error",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            rustc.starts_with("A warning counts as an error here: unused variable: `y`"),
+            "{rustc}"
+        );
+        // A real compile error wins, wherever a lint is printed.
+        let both = fed(&[
+            "    Checking clip v0.1.0 (C:\\work\\clip)",
+            "error[E0425]: cannot find function `missing` in this scope",
+            " --> src\\lib.rs:2:30",
+            "warning: unneeded `return` statement",
+            "  = note: `#[warn(clippy::needless_return)]` on by default",
+            "error: could not compile `clip` (lib) due to 1 previous error",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            both.starts_with("Rust did not compile: cannot find"),
+            "{both}"
+        );
+    }
+
+    #[test]
+    fn a_panic_a_build_script_and_a_link_error_say_what_and_where() {
+        for (at, message) in [
+            (
+                "thread 'main' (15343) panicked at src\\main.rs:1:77:",
+                "disk full",
+            ),
+            ("thread 'main' panicked at src/main.rs:1:77:", "disk full"),
+            (
+                "thread 'main' panicked at 'disk full', src\\main.rs:1:77",
+                "",
+            ),
+        ] {
+            let why = fed(&["     Running `target\\debug\\app.exe`", at, message])
+                .diagnose()
+                .0;
+            assert_eq!(why, "A Rust program panicked: disk full (main.rs:1)");
+        }
+        let script = fed(&[
+            "   Compiling buildrs v0.1.0 (C:\\work\\buildrs)",
+            "error: failed to run custom build command for `buildrs v0.1.0 (C:\\work\\buildrs)`",
+            "Caused by:",
+            "  process didn't exit successfully: `C:\\work\\target\\debug\\build\\buildrs-1\\build-script-build` (exit code: 101)",
+            "  --- stderr",
+            "  thread 'main' (15416) panicked at build.rs:1:58:",
+            "  the SDK folder is missing: set FOO_SDK",
+        ])
+        .diagnose()
+        .0;
+        assert_eq!(
+            script,
+            "The build script of buildrs failed: the SDK folder is missing: set FOO_SDK (build.rs:1)"
+        );
+        let link = fed(&[
+            "   Compiling app v0.1.0 (C:\\work\\app)",
+            "error: linking with `link.exe` failed: exit code: 1120",
+            "  = note: app.o : error LNK2019: unresolved external symbol not_there referenced in function main",
+            "error: could not compile `app` (bin \"app\") due to 1 previous error",
+        ])
+        .diagnose()
+        .0;
+        assert!(
+            link.starts_with(
+                "Rust compiled but did not link: unresolved external symbol not_there"
+            ),
+            "{link}"
+        );
+        let held = fed(&[
+            "   Compiling app v0.1.0 (C:\\work\\app)",
+            "error: failed to remove file `C:\\work\\target\\debug\\app.exe`",
+            "Caused by:",
+            "  Access is denied. (os error 5)",
+        ])
+        .diagnose()
+        .0;
+        assert_eq!(
+            held,
+            "Cargo could not replace app.exe: it is probably still running."
+        );
+    }
+
+    #[test]
+    fn a_crash_is_said_in_words() {
+        let crash = |before: &[&str], how: &str| {
+            let last = format!("  process didn't exit successfully: `C:\\work\\target\\debug\\deps\\app-1.exe` ({how})");
+            let mut lines = vec!["   Compiling app v0.1.0 (C:\\work\\app)"];
+            lines.extend(before);
+            lines.extend([
+                "error: test failed, to rerun pass `--lib`",
+                "Caused by:",
+                &last,
+            ]);
+            fed(&lines).diagnose()
+        };
+        let all = crash(
+            &["running 2 tests"],
+            "exit code: 0xc0000005, STATUS_ACCESS_VIOLATION",
+        );
+        assert_eq!(all.0, "The test program crashed: it used memory that is not its own (0xC0000005, STATUS_ACCESS_VIOLATION).");
+        assert!(all.1.contains("--test-threads=1"), "{}", all.1);
+        let one = crash(
+            &[
+                "running 2 tests",
+                "test a::fine ... ok",
+                "test a::boom ... ",
+            ],
+            "exit code: 0xc0000005, STATUS_ACCESS_VIOLATION",
+        );
+        assert!(one.0.ends_with(", in a::boom."), "{}", one.0);
+        let deep = crash(
+            &["thread 'a::deep' (17145) has overflowed its stack"],
+            "signal: 6, SIGABRT: process abort signal",
+        );
+        assert!(
+            deep.0.contains("ran out of stack") && deep.0.ends_with(", in a::deep."),
+            "{}",
+            deep.0
+        );
+        let run = fed(&["error: process didn't exit successfully: `\"C:\\my work\\target\\debug\\app.exe\" --fast` (exit code: 0xc0000135, STATUS_DLL_NOT_FOUND)"]);
+        assert!(
+            run.diagnose()
+                .0
+                .starts_with("app.exe did not start: a DLL it needs was not found"),
+            "{}",
+            run.diagnose().0
+        );
+        // The same codes with no tool to name them: Python shows them unsigned, others negative, and signals elsewhere.
+        for (exit, said) in [
+            (
+                "3221225477",
+                "crashed: it used memory that is not its own (0xC0000005)",
+            ),
+            (
+                "-1073741819",
+                "crashed: it used memory that is not its own (0xC0000005)",
+            ),
+            (
+                "-11",
+                "crashed: it used memory that is not its own (signal 11)",
+            ),
+            (
+                "137",
+                "was killed from outside, often because memory ran out (signal 9)",
+            ),
+        ] {
+            let why = fed(&["working", &format!("[check] exit {exit}")])
+                .diagnose()
+                .0;
+            assert_eq!(why, format!("The command {said}."));
+        }
+        for exit in ["1", "2", "101", "-1", "127"] {
+            let why = fed(&["working", &format!("[check] exit {exit}")])
+                .diagnose()
+                .0;
+            assert!(
+                why.starts_with("A step stopped with an error"),
+                "{exit}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn documentation_and_should_panic_tests_are_named() {
+        let run = fed(&[
+            "running 3 tests",
+            "test src\\lib.rs - Cart::add (line 2) ... FAILED",
+            "test src\\lib.rs - (line 9) - compile fail ... FAILED",
+            "test cart::empty - should panic ... FAILED",
+            "---- src\\lib.rs - Cart::add (line 2) stdout ----",
+            "---- cart::empty stdout ----",
+            "test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        ]);
+        assert_eq!(
+            run.failed_tests,
+            [
+                "doc test Cart::add (src\\lib.rs:2)",
+                "doc test (src\\lib.rs:9)",
+                "cart::empty"
+            ]
         );
     }
 
@@ -1276,6 +1562,13 @@ pub struct Run {
     failed_tests: Vec<String>,
     /// The first place `cargo fmt --check` wants changed, "file:line".
     fmt_diff: Option<String>,
+    /// The first rustc or clippy error is being read; and, once its notes say so, that it is a lint made an error.
+    first_error: Option<bool>,
+    lint: Option<&'static str>,
+    /// A cargo test whose line is still open: with one test at a time, the one that is running.
+    test_open: Option<String>,
+    /// What the command ended with, from its receipt.
+    exit_code: Option<i64>,
     /// A Node test's "test at file:line" line, kept until the name that follows it.
     node_at: Option<String>,
     /// Node's closing "failing tests:" list has begun: only the names in it count.
@@ -1395,6 +1688,10 @@ impl Run {
             percent: 0,
             failed_tests: vec![],
             fmt_diff: None,
+            first_error: None,
+            lint: None,
+            test_open: None,
+            exit_code: None,
             node_at: None,
             node_failing: false,
             tap_open: None,
@@ -1917,10 +2214,11 @@ impl Run {
             self.failed_tests.push(skip(line, 7).to_string());
         }
         // cargo test names a failure twice: "test a::b ... FAILED" and, after, "---- a::b stdout ----".
-        let cargo_name = re!(r"^test (\S+) \.\.\. FAILED")
+        // A documentation test's name has spaces: "src/lib.rs - add (line 2)".
+        let cargo_name = re!(r"^test (\S+(?: - .+?)?) \.\.\. FAILED")
             .captures(line)
-            .or_else(|| re!(r"^---- (\S+) stdout ----$").captures(line))
-            .map(|c| c[1].to_string());
+            .or_else(|| re!(r"^---- (\S+(?: - .+?)?) stdout ----$").captures(line))
+            .map(|c| cargo_test(&c[1]));
         if let Some(name) = cargo_name {
             if self.failed_tests.len() < 500
                 && !self
@@ -2013,6 +2311,23 @@ impl Run {
                 self.failed_tests.push(name);
             }
         }
+        if let Some(c) = re!(r"^test (\S+) \.\.\.\s*$").captures(line) {
+            self.test_open = Some(c[1].to_string());
+        } else if self.test_open.is_some() && re!(r"^(?:ok|FAILED|test )").is_match(line) {
+            self.test_open = None;
+        }
+        // Clippy, and rustc with -D warnings, print a lint as an error; the notes under it tell it from a compile error.
+        if re!(r"^error(?:\[E\d+\])?: ").is_match(line) {
+            self.first_error = Some(self.first_error.is_none());
+        } else if line.starts_with("warning: ") {
+            self.first_error = self.first_error.map(|_| false);
+        } else if self.first_error == Some(true) && self.lint.is_none() {
+            if re!(r"^\s+= (?:note|help): .*clippy").is_match(line) {
+                self.lint = Some("Clippy found a problem");
+            } else if re!(r"^\s+= note: .*`-D ").is_match(line) {
+                self.lint = Some("A warning counts as an error here");
+            }
+        }
         if self.fmt_diff.is_none() {
             if let Some(c) = re!(r"^Diff in (.+?):(\d+):\s*$").captures(line) {
                 let path = c[1].trim_start_matches(r"\\?\");
@@ -2045,6 +2360,7 @@ impl Run {
                 let ended = if self.backlog { self.last_output } else { now };
                 self.set_time(&task, (ended - self.created).max(0.0));
             }
+            self.exit_code = m[1].parse().ok();
             if &m[1] == "0" {
                 self.finish(State::Passed, now);
             } else {
@@ -2294,6 +2610,49 @@ impl Run {
             .unwrap_or_else(|| self.current_stage())
     }
 
+    /// A program that cargo started and that did not end by itself.  Cargo says only "test failed" about it, and the
+    /// code or the signal in its last line.
+    fn cargo_crash(&self, log: &str) -> Option<(String, String)> {
+        let c = re!(r"process didn't exit successfully: `([^`]+)` \((?:exit (?:code|status): (0x[0-9a-fA-F]+)|signal: (\d+))(?:, (\w+))?")
+            .captures(log)?;
+        let code = match (c.get(2), c.get(3)) {
+            (Some(hex), _) => i64::from_str_radix(&hex.as_str()[2..], 16).ok()?,
+            (_, Some(signal)) => -signal.as_str().parse::<i64>().ok()?,
+            _ => return None,
+        };
+        // A test that runs out of stack is named by its thread; else only a run with one test at a time leaves the name.
+        let deep = re!(r"thread '([^']+)' (?:\(\d+\) )?has overflowed its stack")
+            .captures(log)
+            .map(|t| t[1].to_string());
+        let how = broke_off(if deep.is_some() { 0xC000_00FD } else { code })?;
+        let called = c
+            .get(4)
+            .map_or(String::new(), |n| format!(", {}", n.as_str()));
+        let called = format!("{}{called}", code_name(code));
+        if !re!(r"(?m)^error: (?:doc)?test failed").is_match(log) {
+            let program = re!(r#"^["']([^"']+)["']|^(\S+)"#)
+                .captures(&c[1])
+                .and_then(|p| p.get(1).or(p.get(2)))
+                .map_or("The program", |p| p.as_str());
+            let program = program.rsplit(['\\', '/']).next().unwrap_or(program);
+            return Some((
+                format!("{program} {how} ({called})."),
+                "Run it again on its own: the same end twice is a real fault, not a busy PC."
+                    .into(),
+            ));
+        }
+        Some(match deep.or_else(|| self.test_open.clone()) {
+            Some(test) => (
+                format!("The test program {how} ({called}), in {test}."),
+                "Run that test alone and fix what it does last.".into(),
+            ),
+            None => (
+                format!("The test program {how} ({called})."),
+                "Run the tests one at a time (cargo test -- --test-threads=1): the last name printed is the test that does it.".into(),
+            ),
+        })
+    }
+
     pub fn diagnose(&self) -> (String, String) {
         if !self.doubt.is_empty() {
             return (
@@ -2360,10 +2719,69 @@ impl Run {
                 "Use a newer toolchain (for example set RUSTUP_TOOLCHAIN) and run it again.".into(),
             );
         }
+        // The end of each stream as well: what matters may be further from the first error than the lines kept with it.
+        let context = self.context.join("\n");
+        let recent = self.recent_lines().join("\n");
+        let panic = || rust_panic(&context).or_else(|| rust_panic(&recent));
+        if !compile_error && !tests_bad {
+            if let Some(found) = self
+                .cargo_crash(&context)
+                .or_else(|| self.cargo_crash(&recent))
+            {
+                return found;
+            }
+        }
         if let Some(what) = what.filter(|_| rust && !tests_failed_only) {
             let at = group(re!(r"--> (\S+:\d+)"), 1)
                 .map(|w| format!(" ({w})"))
                 .unwrap_or_default();
+            if let Some(c) = re!(r"^failed to run custom build command for `(\S+)").captures(&what)
+            {
+                let said = panic()
+                    .map(|(said, at)| format!("{said} ({at})"))
+                    .or_else(|| {
+                        re!(r"(?m)^\s*(error occurred.+)$")
+                            .captures(&format!("{context}\n{recent}"))
+                            .map(|e| cut(&e[1], 160).to_string())
+                    });
+                return (
+                    match said {
+                        Some(said) => format!("The build script of {} failed: {said}", &c[1]),
+                        None => format!("The build script of {} failed.", &c[1]),
+                    },
+                    "Fix what it names and build again.".into(),
+                );
+            }
+            if let Some(c) = re!(r"^failed to remove file `(?:.*[\\/])?([^\\/`]+)").captures(&what)
+            {
+                return (
+                    format!(
+                        "Cargo could not replace {}: it is probably still running.",
+                        &c[1]
+                    ),
+                    "Close that program, then build again.".into(),
+                );
+            }
+            if re!(r"^linking with ").is_match(&what) {
+                if let Some(c) =
+                    re!(r"LNK\d+: (.+)|(undefined (?:reference|symbol).+)").captures(&everything)
+                {
+                    let said = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+                    return (
+                        format!("Rust compiled but did not link: {}", cut(said.trim(), 160)),
+                        "A library is missing, or the program is still running. Fix that and build again.".into(),
+                    );
+                }
+            }
+            if let Some(lint) = self
+                .lint
+                .filter(|_| !re!(r"(?m)^error\[E\d+\]").is_match(&everything))
+            {
+                return (
+                    format!("{lint}: {what}{at}"),
+                    "Fix that line and run it again.".into(),
+                );
+            }
             return (
                 format!("Rust did not compile: {what}{at}"),
                 "Fix that file and build again.".into(),
@@ -2401,7 +2819,6 @@ impl Run {
         }
         // Windows' Redirection Guard, inherited from the installer that started Spine, refuses the links a tool such as
         // rustup's cargo is made of; cmd then says only this.
-        let recent = self.recent_lines().join("\n");
         if re!(r"(?i)the system cannot execute the specified program").is_match(&recent)
             || re!(r"(?i)the system cannot execute the specified program").is_match(&everything)
         {
@@ -2411,9 +2828,21 @@ impl Run {
             );
         }
         // A script's crash is often the last thing it printed, with no error word before it: look there too.
-        let tail = self.recent_lines().join("\n");
-        if let Some(found) = script_crash(&everything).or_else(|| script_crash(&tail)) {
+        if let Some(found) = script_crash(&everything).or_else(|| script_crash(&recent)) {
             return (found, "Fix the line named and run it again.".into());
+        }
+        if let Some((said, at)) = panic() {
+            return (
+                format!("A Rust program panicked: {said} ({at})"),
+                "Fix the line named and run it again.".into(),
+            );
+        }
+        if let Some((code, how)) = self.exit_code.and_then(|c| Some((c, broke_off(c)?))) {
+            return (
+                format!("The command {how} ({}).", code_name(code)),
+                "Run it again on its own: the same end twice is a real fault, not a busy PC."
+                    .into(),
+            );
         }
         if let Some(first) = self.errors.iter().find(|e| {
             re!(GENERIC).is_match(e) || re!(r"^error: ").is_match(e) || self.own_pattern(e)

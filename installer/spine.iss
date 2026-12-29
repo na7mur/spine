@@ -71,6 +71,10 @@ ArchitecturesAllowed=x64compatible
 ; there until Claude itself is restarted.  The window and the service are asked to quit.
 CloseApplications=no
 RestartApplications=no
+; Everything Setup starts, Spine included, would inherit this Windows protection for as long as it runs, and a Spine
+; that has it cannot run linked programs such as rustup's cargo.  It guards an administrator's Setup against links
+; planted by others; this one runs without administrator rights, in the user's own folder.
+RedirectionGuard=no
 
 [Messages]
 ; One page, one button: everything is set up and nothing is asked.
@@ -110,10 +114,11 @@ Name: "{userstartup}\Spine"; Filename: "{app}\spine.exe"; Parameters: "--backgro
 
 [Run]
 #ifndef Preview
+; Something may have started the old program again while the files were copied, and the new one would then give way to
+; it.  This has to come before Spine is opened: after it, it stops the Spine that was just opened (0.9.3 and earlier).
+Filename: "{app}\spine.exe"; Parameters: "--stop"; Flags: waituntilterminated runhidden; StatusMsg: "Closing the old Spine..."
 Filename: "{app}\spine.exe"; Parameters: "--connect-claude"; Flags: waituntilterminated; StatusMsg: "Connecting Claude..."
-; Opens Spine after a normal install; updates restart it quietly below.
-; runasoriginaluser: Inno Setup's RedirectionGuard is inherited by what Setup starts, except what it starts as the original user; Spine
-; started with it cannot run linked programs such as rustup's cargo.
+; Opens Spine after a normal install; a quiet update starts it below.
 Filename: "{app}\spine.exe"; Flags: nowait skipifsilent runasoriginaluser
 #endif
 
@@ -1158,14 +1163,9 @@ begin
   except
   end;
 #ifndef Preview
-  // Something may have started the old program again while the files were copied; the new one would
-  // then give way to it.  The new program stops whatever answers before it starts.
-  Exec(ExpandConstant('{app}\spine.exe'), '--stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Wait(800);
-  // A normal install opens Spine from [Run]; only a quiet update starts it here.
+  // A normal install has opened Spine from [Run] by now, so nothing here may stop it; only a quiet update starts it here.
   if WizardSilent then
   begin
-    // As the original user, so Setup's RedirectionGuard is not passed on to the runs Spine starts.
     ExecAsOriginalUser(ExpandConstant('{app}\spine.exe'), '--background', '', SW_HIDE, ewNoWait, Code);
     // An update that closed the window opens it again.
     if WindowWasOpen then

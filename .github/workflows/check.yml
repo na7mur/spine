@@ -1,26 +1,124 @@
 # Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
 # Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
+# Every test, on a clean Windows PC of GitHub's: for each pull request, or by hand (Actions > check > Run workflow).
+# It publishes nothing.
 name: check
 on:
-  push:
-    branches: [spine-0.9.4]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  released:
+  build:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: The installer of the last release, as people have it
+      - name: Build and test
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$PWD=. --remap-path-prefix=$env:USERPROFILE=~ -C link-arg=/PDBALTPATH:%_PDB% -C target-feature=+crt-static"
+          cargo fmt --check
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked --manifest-path side\Cargo.toml
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked --manifest-path side\Cargo.toml
+          if ($LASTEXITCODE) { exit 1 }
+      - name: The scripts
+        shell: pwsh
+        run: |
+          python -m unittest -q test_spine
+          if ($LASTEXITCODE) { exit 1 }
+          node tools\indicator_test.mjs
+          if ($LASTEXITCODE) { exit 1 }
+          python tools\update_script_test.py
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          choco upgrade innosetup -y --no-progress
+          if ($LASTEXITCODE) { exit 1 }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\spine.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          path: |
+            target/release/spine.exe
+            target/release/spine-read.exe
+            out/Spine-Setup.exe
+          retention-days: 3
+  parts:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part on a PC of its own: several are about timing, and would only disturb one another.
+        part:
+          - installer
+          - update
+          - verdicts
+          - calls
+          - control
+          - freeze
+          - page
+          - windows
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: built
+      - name: The last published release
+        if: matrix.part == 'installer' || matrix.part == 'update'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo na7mur/spine --dir old
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive old\spine-windows.zip old\unpacked
+      - name: ${{ matrix.part }}
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
           SPINE_THROWAWAY_PC: "1"
         run: |
-          New-Item -ItemType Directory old | Out-Null
-          gh release download --repo na7mur/spine --pattern Spine-Setup.exe --dir old
-          $env:GH_TOKEN = ''
-          python tools\installer_test.py old\Spine-Setup.exe
+          $new = 'target\release\spine.exe'; $old = 'old\unpacked\spine\spine.exe'
+          $steps = @{
+            installer = @(, @('installer_test.py', 'out\Spine-Setup.exe', 'old\Spine-Setup.exe'))
+            update    = @(@('update_keeps_connector.py', $new, $old), @('compat_test.py', $new, $old))
+            verdicts  = @(@('no_false_pass.py', $new), @('win_081_test.py', $new))
+            calls     = @(@('harness_test.py', $new), @('guard_test.py', $new))
+            control   = @(@('control_test.py', $new, '--windows'), @('github_card_test.py', $new))
+            freeze    = @(, @('freeze_test.py', $new, '--windows'))
+            page      = @(@('slow_clients_test.py', $new), @('secrets_http_test.py', $new), @('headers_test.py', $new), @('theme_test.py', $new))
+            windows   = @(@('click_through.py', $new, 'pictures\clicks'), @('captures.py', $new, 'pictures\looks'))
+          }[$env:PART]
+          if ($env:PART -eq 'verdicts') { python -m pip install -q pytest==9.2.0 pytest-xdist==3.9.0 }
+          $bad = @()
+          foreach ($step in $steps) {
+            $script, $rest = $step
+            "=== $script ==="
+            python "tools\$script" @rest
+            if ($LASTEXITCODE) { $bad += $script }
+          }
+          if ($bad) { "FAILED: $($bad -join ', ')"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.part == 'windows'
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 3
