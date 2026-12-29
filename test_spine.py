@@ -185,6 +185,17 @@ class Rules(unittest.TestCase):
             f.write(b"x\n" * 200_000 + b"last\n")
         self.assertEqual(check.tail(path, 2), ["x", "last"])
 
+    def test_a_compile_error_followed_by_warnings_is_still_shown(self):
+        path = Path(tempfile.mkdtemp(), "run.err")
+        warning = "warning: unused variable: `a`\n --> src/lib.rs:1:1\n\n"
+        path.write_text("   Compiling x v1.0.0\nerror[E0308]: mismatched types\n --> src/lib.rs:9:5\n\n" + warning * 20
+                        + "error: could not compile `x` (lib) due to 1 previous error\n", "utf-8")
+        shown = check.why_lines(path)
+        self.assertEqual(shown[:2], ["error[E0308]: mismatched types", " --> src/lib.rs:9:5"])
+        self.assertIn("could not compile", shown[-1])
+        path.write_text("one\nerror: could not compile `x`\n", "utf-8")
+        self.assertEqual(check.why_lines(path), check.tail(path))
+
     def test_local_calls_use_no_proxy(self):
         os.environ["HTTP_PROXY"] = "http://127.0.0.1:1"
         self.assertNotIn("http", [k for h in check.LOCAL.handlers for k in getattr(h, "proxies", {})])
