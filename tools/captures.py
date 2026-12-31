@@ -80,7 +80,7 @@ def scenario(exe_src, out, theme, name, log=None, jobs=(), after=None):
 
 
 def tabs_of(w, exe, out, theme):
-    for name, x in (("errors", 100), ("details", 160), ("slow", 220)):
+    for name, x in (("errors", 100), ("details", 160), ("slow", 220), ("adapters", 285)):
         w.click(x, 80)
         time.sleep(0.6)
         w.shot().save(out / f"tab-{name}-{theme}.png")

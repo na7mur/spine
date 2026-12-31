@@ -16,6 +16,18 @@ otherwise. `spine-windows.zip` on the release page is the program without an ins
 | `spine.exe` | start it and open the window |
 | `spine.exe --background` | start it with no window |
 | `spine.exe --stop` | stop it |
+| `spine.exe --adapters` | list the Spines rebuilt for one task or project |
+
+## Adapters
+
+A Spine that Claude rebuilt for one task or project can be kept, so you find it again. The **adapters** tab lists each
+one with what it is for, its project and the day, and **Open folder** shows where they are. They stay on this PC, in
+`%LOCALAPPDATA%\Spine\adapters`. Spine keeps and shows them; it does not start, update, send or delete them. A new one
+under the same name puts the one before it in a folder called `earlier`.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Spine\spine.exe" --save-adapter "Shop tests" --program C:\work\spine\target\release\spine.exe --for "Names the failures of the shop's own test runner" --project shop
+```
 
 ## Task windows and overall progress
 

@@ -1467,11 +1467,12 @@ impl Monitor {
         let history = self.history_list();
         let tasks = self.tasks();
         let update = self.update.clone();
+        let adapters = crate::adapters::list(&self.paths.data);
         clean(
             json!({"run": data, "history": history, "incidents": incidents, "other_incidents": others,
                      "alerts": status["alerts"], "unlogged": status["unlogged"], "processes": status["processes"],
                      "pc": status["pc"], "github": self.github.shown, "sessions": self.jobs.sessions(now()), "jobs": self.jobs.view(now()),
-                     "github_repo": !self.config.github_repo.is_empty(), "tasks": tasks, "update": update}),
+                     "github_repo": !self.config.github_repo.is_empty(), "tasks": tasks, "update": update, "adapters": adapters}),
         )
     }
 

@@ -18,7 +18,8 @@ use std::time::Duration;
 const W: i32 = 440;
 const H: i32 = 654;
 const UPDATE: (f32, f32, f32, f32) = (24.0, 620.0, 392.0, 24.0);
-const TABS: [&str; 4] = ["Main", "Errors", "Details", "Slow"];
+const TABS: [&str; 5] = ["Main", "Errors", "Details", "Slow", "Adapters"];
+const ADAPTERS: usize = 4;
 const BUTTONS: [(&str, f32, f32); 3] = [
     ("Open log", 24.0, 88.0),
     ("Copy", 120.0, 64.0),
@@ -366,6 +367,38 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
                 page.line(log, gdi::pal().mute);
             }
         }
+        ADAPTERS => {
+            let all = s.view["adapters"].as_array().map_or(&[][..], Vec::as_slice);
+            if all.is_empty() {
+                page.head("No adapters yet");
+                page.line(
+                    "A Spine rebuilt for one task or project is kept here.",
+                    gdi::pal().mute,
+                );
+                page.line(
+                    "Ask Claude to rebuild Spine for something.",
+                    gdi::pal().mute,
+                );
+            }
+            for a in all {
+                let word = |k: &str| a[k].as_str().unwrap_or("");
+                page.head(word("name"));
+                if !word("for").is_empty() {
+                    page.line(word("for"), gdi::pal().ink);
+                }
+                if !word("project").is_empty() {
+                    page.line(&format!("project  {}", word("project")), gdi::pal().mute);
+                }
+                let earlier = match a["earlier"].as_u64().unwrap_or(0) {
+                    0 => String::new(),
+                    n => format!(", {n} earlier kept"),
+                };
+                page.line(
+                    &format!("saved    {}{earlier}", word("day")),
+                    gdi::pal().mute,
+                );
+            }
+        }
         _ => {
             page.head("Slower than usual");
             if any(&run["slow"]["over"]) {
@@ -637,7 +670,13 @@ fn banner(s: &State) -> (u32, String) {
 const GLIDE_MS: u128 = 160;
 const HOLD_MS: u128 = 700;
 /// Where each tab's word starts and how wide it is: the underline runs under the word.
-const TAB_AT: [(f32, f32); 4] = [(24.0, 33.0), (77.0, 40.0), (139.0, 43.0), (204.0, 29.0)];
+const TAB_AT: [(f32, f32); 5] = [
+    (24.0, 33.0),
+    (77.0, 40.0),
+    (139.0, 43.0),
+    (204.0, 29.0),
+    (257.0, 60.0),
+];
 /// The top of the page under the pickers.
 const TOP: f32 = 142.0;
 /// How many tasks the main window lists.
@@ -650,7 +689,7 @@ fn underline(s: &State) -> (f32, f32) {
         Some(at) if gdi::motion() && at.elapsed().as_millis() < GLIDE_MS => {
             let t = at.elapsed().as_millis() as f32 / GLIDE_MS as f32;
             let ease = 1.0 - (1.0 - t) * (1.0 - t);
-            let from = TAB_AT[s.ul_from.min(3)];
+            let from = TAB_AT[s.ul_from.min(TABS.len() - 1)];
             (
                 from.0 + (to.0 - from.0) * ease,
                 from.1 + (to.1 - from.1) * ease,
@@ -886,6 +925,7 @@ fn frame(c: &Canvas, s: &State) {
             (true, false) => "Start Spine",
             (true, true) if s.hold.is_some() => "Keep holding\u{2026}",
             (true, true) => "Hold to stop",
+            _ if s.tab == ADAPTERS && index == 0 => "Open folder",
             _ => label,
         };
         let hover = hovered(s, Control::Button(index));
@@ -1886,6 +1926,18 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             }
             Control::PopOut => pop_out(),
             Control::Update => update_button(s),
+            // The folder is opened, never what is in it.
+            Control::Button(0) if s.tab == ADAPTERS => {
+                let folder = crate::adapters::folder(&s.data);
+                let there = std::fs::create_dir_all(&folder).is_ok();
+                let opened = there && Command::new("explorer.exe").arg(&folder).spawn().is_ok();
+                s.said = if opened {
+                    "Opened the folder"
+                } else {
+                    "Could not open the folder"
+                }
+                .into();
+            }
             Control::Button(index) => match BUTTONS[index].0 {
                 "Open log" if s.task.is_some() && s.view["run"].is_null() => {
                     s.said = "This task has no log yet".into();
@@ -2137,13 +2189,13 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
             // SAFETY: the default handling of a message for our window.
             return unsafe { gdi::DefWindowProcW(window, message, wp, lp) };
         }
-        // Left and right change tab, 1 to 4 pick one: the window can be used without the mouse.
+        // Left and right change tab, 1 to 5 pick one: the window can be used without the mouse.
         0x0100 => {
             with_state(|s| {
                 let tab = match wp {
                     0x25 => Some(s.tab.saturating_sub(1)),
                     0x27 => Some((s.tab + 1).min(TABS.len() - 1)),
-                    0x31..=0x34 => Some(wp - 0x31),
+                    0x31..=0x35 => Some(wp - 0x31),
                     _ => None,
                 };
                 // T switches between light and dark, like the link beside the title.
@@ -2494,6 +2546,7 @@ mod tests {
         // The labels, in their longest form, against the places made for them.
         for label in [
             "Open log",
+            "Open folder",
             "Copy",
             "Hold to stop",
             "Keep holding\u{2026}",
@@ -2632,6 +2685,7 @@ mod tests {
                 ),
             ),
             ("plain main window", state(json!({}), 2, false, false, "")),
+            ("adapters", state(json!({}), ADAPTERS, false, false, "")),
         ];
         for k in [1.0f32, 1.25, 1.5] {
             for (name, base) in &cases {
@@ -2671,6 +2725,7 @@ mod tests {
                         Control::PopOut => Some(vec!["Pop out".into()]),
                         Control::Button(i) => Some(match BUTTONS[i].0 {
                             "Stop Spine" => vec!["Hold to stop".into(), "Start Spine".into()],
+                            "Open log" => vec!["Open log".into(), "Open folder".into()],
                             other => vec![other.to_string()],
                         }),
                         _ => None,
