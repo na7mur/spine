@@ -15,15 +15,13 @@ import time
 import zipfile
 from pathlib import Path
 
+import slowness
+
 # Never bundled, whatever the chat did with them.
 SECRET_FILE = re.compile(r"(?i)(^\.env|\.pem$|\.key$|\.pfx$|\.p12$|secret|credential|webhook|token|password|id_rsa|id_ed25519|\.claude\.json$)")
 NOISE = re.compile(r"<(system-reminder|local-command-\w+|command-\w+)>.*?</\1>", re.S)
 MAX_FILE = 5_000_000
 
-
-SECRETS = re.compile(r"(?i)(gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|"
-                     r"xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|"
-                     r"(?<=token=)\S+|(?<=key=)\S+|(?<=password=)\S+)")
 URLS = re.compile(r"(?i)\b(?:https?|wss?|ftp|file)://\S+")
 EMAILS = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 # Windows, UNC and unix paths, also with doubled backslashes; spaces inside folder names are swallowed too.
@@ -44,7 +42,7 @@ def hidden_words() -> list[str]:
 
 
 def scrub(text: str) -> str:
-    text = SECRETS.sub("<secret>", text)
+    text = slowness.hide_secrets(text)
     text = URLS.sub("<url>", text)
     text = EMAILS.sub("<email>", text)
     text = PATHS.sub("<path>", text)

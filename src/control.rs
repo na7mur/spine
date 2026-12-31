@@ -541,7 +541,30 @@ pub struct Started {
     pub at: f64,
     pub window: bool,
     pub cancelled: bool,
+    /// When a stop was asked for; 0 for never.  Noted before anything is ended: the wrapper writes "exit 130" while the
+    /// stop is still going on, and that is not a failure.
+    pub stop_at: f64,
 }
+
+impl Started {
+    /// The end this run came to is the stop somebody asked for.  `ended`: when its command's result was written; a
+    /// command that had failed before the stop has still failed.  A stop nobody finished (Spine itself ended in the
+    /// middle of it) explains only what ends soon after, not a failure much later.
+    pub fn ended_by_request(&self, ended: Option<f64>) -> bool {
+        (self.cancelled || self.stop_at > 0.0)
+            && ended.is_none_or(|e| {
+                e + 0.05 >= self.stop_at && (self.cancelled || e < self.stop_at + STOPPING)
+            })
+    }
+
+    /// Somebody asked for a stop and it is still going on.
+    pub fn stopping(&self, now: f64) -> bool {
+        !self.cancelled && self.stop_at > 0.0 && now < self.stop_at + STOPPING
+    }
+}
+
+/// Longer than a stop can take: nine seconds of asking, then ending what is left.
+const STOPPING: f64 = 30.0;
 
 pub fn fnv(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -693,6 +716,7 @@ impl Control {
                     at: e["at"].as_f64().unwrap_or(0.0),
                     window: e["window"].as_bool().unwrap_or(false),
                     cancelled: e["cancelled"].as_bool().unwrap_or(false),
+                    stop_at: e["stop_at"].as_f64().unwrap_or(0.0),
                 })
             })
             .collect();
@@ -709,7 +733,7 @@ impl Control {
             .iter()
             .map(|s| {
                 json!({"id": s.id, "pid": s.pid, "created": s.created, "key": s.key, "request": s.request,
-                       "at": s.at, "window": s.window, "cancelled": s.cancelled})
+                       "at": s.at, "window": s.window, "cancelled": s.cancelled, "stop_at": s.stop_at})
             })
             .collect();
         let _ = std::fs::create_dir_all(&self.data);
@@ -853,18 +877,25 @@ impl Control {
                 return Stop::Said("not_running");
             }
             self.table[at].cancelled = true;
+            self.table[at].stop_at = now;
             self.save();
             return Stop::Said("stopped");
         }
         if !alive(&entry, now) {
             return Stop::Said("not_running");
         }
+        self.table[at].stop_at = now;
+        self.save();
         Stop::End(entry)
     }
 
     /// Second half, after the process was ended outside the lock: only a run that is really gone counts as stopped.
     pub fn finish_stop(&mut self, id: &str, gone: bool) -> &'static str {
         if !gone {
+            if let Some(s) = self.table.iter_mut().find(|s| s.id == id) {
+                s.stop_at = 0.0;
+            }
+            self.save();
             return "still_running";
         }
         if let Some(s) = self.table.iter_mut().find(|s| s.id == id) {
@@ -1768,7 +1799,20 @@ mod tests {
         control.commit(&id, child.id());
         let now = monitor_core::text::now();
         assert!(matches!(control.begin_stop(&id, now), Stop::End(_)));
+        // Known, and written down, before anything is ended.
+        assert!(control.entry(&id).is_some_and(|s| s.stopping(now + 5.0)));
+        let kept = Control::load(&data);
+        let kept = kept.entry(&id).unwrap();
+        assert!(kept.ended_by_request(Some(now + 5.0)));
+        assert!(
+            !kept.ended_by_request(Some(now + 3600.0)),
+            "a later failure is a failure"
+        );
         assert_eq!(control.finish_stop(&id, false), "still_running");
+        assert!(!control
+            .entry(&id)
+            .unwrap()
+            .ended_by_request(Some(now + 5.0)));
         assert!(
             !control.entry(&id).unwrap().cancelled,
             "still counted as going"

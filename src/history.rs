@@ -37,13 +37,46 @@ fn keep_last(list: &mut Vec<f64>, n: usize) {
     list.drain(..extra);
 }
 
+/// A small text file.  Windows PowerShell's `>` and `Out-File` write UTF-16, so that is read too.
 pub fn read_text(path: &Path) -> Option<String> {
-    let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    if let Some(units) = wide_units(&bytes) {
+        return String::from_utf16(&units).ok();
+    }
+    let text = String::from_utf8(bytes).ok()?;
     Some(
         text.strip_prefix('\u{feff}')
             .map(str::to_string)
             .unwrap_or(text),
     )
+}
+
+/// None when the bytes do not begin with a UTF-16 mark.
+fn wide_units(bytes: &[u8]) -> Option<Vec<u16>> {
+    let read = match bytes.get(..2)? {
+        [0xFF, 0xFE] => u16::from_le_bytes,
+        [0xFE, 0xFF] => u16::from_be_bytes,
+        _ => return None,
+    };
+    let pairs = bytes[2..].chunks_exact(2);
+    Some(pairs.map(|p| read([p[0], p[1]])).collect())
+}
+
+/// The lines of a list a person or a script adds to (watch.txt).  One line in another encoding must not lose the rest,
+/// so what cannot be read is replaced, not refused.
+pub fn read_list(path: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return vec![];
+    };
+    let text = match wide_units(&bytes) {
+        Some(units) => String::from_utf16_lossy(&units),
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    text.lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}').trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// (classname::name, seconds) for every test case in a junit file.
@@ -262,8 +295,11 @@ impl History {
         }
         if self.unread {
             // The file could not be read at start: read it now, and never write over what has not been seen.
-            let Ok(bytes) = std::fs::read(&self.path) else {
-                return;
+            let bytes = match std::fs::read(&self.path) {
+                Ok(bytes) => bytes,
+                // Gone since: there is nothing left to protect, and what was learned must still be kept.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
+                Err(_) => return,
             };
             let parsed = String::from_utf8(bytes)
                 .ok()
@@ -303,6 +339,19 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_history_that_could_not_be_read_and_then_went_away_is_still_saved() {
+        let path = std::env::temp_dir().join(format!("spine-gone-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut h = History::load(&path, true);
+        h.unread = true; // as when another program held it open at the start
+        h.add("build", "compile", 4.0);
+        h.save();
+        let again = History::load(&path, true);
+        assert_eq!(again.usual("build", "compile"), Some(4.0));
+        let _ = std::fs::remove_file(&path);
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("spine-history-{name}-{}", std::process::id()));

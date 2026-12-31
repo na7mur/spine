@@ -205,8 +205,17 @@ def fixes() -> dict:
         return {}
 
 
-def save_fixes(known: dict):
-    slowness.save(DATA / "fixes.json", dict(list(known.items())[-300:]))
+def save_fixes(known: dict, newest: str = ""):
+    """At most 300.  A failure nobody noted a fix for is forgotten before one that has a note, and the oldest first: by
+    when it was last seen, since the connector saves the file sorted by name.  `newest` always stays: it has no fix yet
+    because it has only just happened."""
+    def worth(item):
+        entry = item[1] if isinstance(item[1], dict) else {}
+        at = entry.get("at")
+        return item[0] == newest, bool(entry.get("fix")), at if isinstance(at, (int, float)) else 0
+    if len(known) > 300:
+        known = dict(sorted(known.items(), key=worth)[-300:])
+    slowness.save(DATA / "fixes.json", known)
 
 
 # Spine's own words for "it failed and I cannot say why": a fix noted under them would be offered for every such failure.
@@ -237,8 +246,9 @@ def seen_failure(reason: str) -> str:
         if not isinstance(entry, dict):
             entry = {"reason": reason[:300]}
         entry["times"] = entry.get("times", 0) + 1
+        entry["at"] = int(time.time())
         known[key] = entry
-        save_fixes(known)
+        save_fixes(known, key)
         return entry.get("fix", "")
     except OSError:
         return ""                                   # a note that cannot be kept must not hide the failure itself
@@ -252,7 +262,8 @@ def remember_fix(note: str) -> bool:
         if not note.strip() or key not in known:
             return False
         known[key]["fix"] = note.strip()[:500]
-        save_fixes(known)
+        known[key]["at"] = int(time.time())
+        save_fixes(known, key)
     except OSError:
         return False
     return True
@@ -641,8 +652,13 @@ RUST_ERROR = re.compile(r"^error(?:\[E\d+\])?: (?!could not compile|test failed|
 
 
 def why_lines(path: Path) -> list[str]:
-    """With no monitor to ask: the first Rust compile error in a log, or its end.  Cargo writes warnings after the
-    error, so the end alone can leave the error out."""
+    """With no monitor to ask: what the log says went wrong, with the same things hidden as the monitor hides."""
+    return [slowness.hide_secrets(line) for line in raw_why_lines(path)]
+
+
+def raw_why_lines(path: Path) -> list[str]:
+    """The first Rust compile error in a log, or its end.  Cargo writes warnings after the error, so the end alone can
+    leave the error out."""
     try:
         with open(path, "rb") as f:
             for raw in f:

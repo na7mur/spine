@@ -6,7 +6,7 @@ use crate::jobs::Jobs;
 use crate::procs::{Sample, Watcher};
 use crate::tasks::{self, RunFacts, Windows};
 use monitor_core::gdi;
-use monitor_core::history::{read_text, History};
+use monitor_core::history::{read_list, read_text, History};
 use monitor_core::incidents::{append, Incidents};
 use monitor_core::run::{Problem, Run, State as RunState};
 use monitor_core::text::{self, clean, clean_names, median, now, span, stamp_iso, stamp_minute};
@@ -418,15 +418,11 @@ impl Monitor {
             return files(&self.paths.data.join("runs"), ".log");
         }
         let mut found = vec![];
-        if let Some(content) = read_text(&self.paths.data.join("watch.txt")) {
-            found.extend(
-                content
-                    .lines()
-                    .map(|l| l.trim().trim_start_matches('\u{feff}'))
-                    .filter(|l| !l.is_empty())
-                    .map(PathBuf::from),
-            );
-        }
+        found.extend(
+            read_list(&self.paths.data.join("watch.txt"))
+                .into_iter()
+                .map(PathBuf::from),
+        );
         for profile in &self.profiles {
             for folder in &profile.logs {
                 found.extend(
@@ -557,7 +553,20 @@ impl Monitor {
                     .withdraw(&run.id, GAVE_UP, "(it was still running)");
                 any = true;
             }
-            let pending = std::mem::take(&mut run.pending);
+            let mut pending = std::mem::take(&mut run.pending);
+            // Stopped on request: over, and what it printed on the way out is not a failure to be told about.
+            let entry = hex_of(&run.path).and_then(|h| self.control.entry(&h));
+            let asked = matches!(run.state, RunState::Stopped | RunState::Ended)
+                && entry.is_some_and(|s| {
+                    s.ended_by_request(modified(&run.path.with_extension("done")))
+                });
+            if asked {
+                run.state = RunState::Ended;
+                pending.clear();
+            } else if run.state == RunState::Running && entry.is_some_and(|s| s.stopping(now())) {
+                // Not known yet whether these are its last words: told as soon as the stop turns out not to have worked.
+                run.pending = std::mem::take(&mut pending);
+            }
             let (id, quiet, state) = (run.id.clone(), first && run.quiet, run.state);
             for p in &pending {
                 self.add_incident(&id, &key, p, quiet);
@@ -569,7 +578,7 @@ impl Monitor {
                     .runs
                     .get(&key)
                     .is_some_and(|r| r.receipted && now() - r.last_output < 180.0);
-                self.finish(&key, !first || fresh);
+                self.finish(&key, (!first || fresh) && !asked);
                 self.keep(&key);
                 any = true;
             }
@@ -581,12 +590,16 @@ impl Monitor {
         let Some(run) = self.runs.get(key) else {
             return;
         };
-        self.alerts.retain(|(k, _)| !k.starts_with(&run.id));
+        let own = alert_key(&run.id, "");
+        self.alerts.retain(|(k, _)| !k.starts_with(&own));
         if !watched {
             return;
         }
         let data = self.paths.data.clone();
-        let _ = std::fs::write(data.join("slow-report.md"), run.slow_report(&self.history));
+        let _ = std::fs::write(
+            data.join("slow-report.md"),
+            clean_names(&run.slow_report(&self.history)),
+        );
         let replay = run
             .path
             .file_name()
@@ -768,7 +781,7 @@ impl Monitor {
             self.check_unlogged(&sample);
             return;
         };
-        self.alerts.retain(|(k, _)| !k.starts_with("unlogged"));
+        self.alerts.retain(|(k, _)| !k.starts_with("unlogged|"));
         let Some(run) = self.runs.get_mut(&key) else {
             return;
         };
@@ -793,7 +806,7 @@ impl Monitor {
                 "Wait two more minutes; if nothing moves, stop the run and start it again.",
             );
         } else {
-            let gone = format!("{id}hung");
+            let gone = alert_key(&id, "hung");
             self.alerts.retain(|(k, _)| *k != gone);
         }
         if let Some(usual) = o.usual.filter(|u| *u > 0.0) {
@@ -867,7 +880,7 @@ impl Monitor {
             }
         } else {
             self.busy_since = None;
-            let gone = format!("{id}busy");
+            let gone = alert_key(&id, "busy");
             self.alerts.retain(|(k, _)| *k != gone);
         }
     }
@@ -906,7 +919,7 @@ impl Monitor {
 
     fn check_unlogged(&mut self, sample: &Sample) {
         let Some(found) = self.unlogged() else {
-            self.alerts.retain(|(k, _)| !k.starts_with("unlogged"));
+            self.alerts.retain(|(k, _)| !k.starts_with("unlogged|"));
             return;
         };
         let age = found["age"].as_f64().unwrap_or(0.0);
@@ -938,12 +951,12 @@ impl Monitor {
                 "Stop it and start it again.",
             );
         } else {
-            self.alerts.retain(|(k, _)| k != "unloggedhung");
+            self.alerts.retain(|(k, _)| k != "unlogged|hung");
         }
     }
 
     fn alert(&mut self, run: &str, key: &str, what: &str, cause: &str, fix: &str) {
-        let full = format!("{run}{key}");
+        let full = alert_key(run, key);
         let value = clean(
             json!({"run": run, "kind": key.split_whitespace().next(), "text": what, "cause": cause, "fix": fix}),
         );
@@ -1036,16 +1049,19 @@ impl Monitor {
 
     /// A run that was stopped on request will never write its end: it is over now, and not a failure.
     pub fn settle_cancelled(&mut self) {
-        let gone: Vec<String> = self
+        let gone: Vec<crate::control::Started> = self
             .control
             .table
             .iter()
             .filter(|s| s.cancelled)
-            .map(|s| s.id.clone())
+            .cloned()
             .collect();
         for run in self.runs.values_mut() {
+            // One that had failed before the stop has its end in its log, and is read like any other.
+            let done = modified(&run.path.with_extension("done"));
             if run.state == RunState::Running
-                && hex_of(&run.path).is_some_and(|h| gone.contains(&h))
+                && hex_of(&run.path)
+                    .is_some_and(|h| gone.iter().any(|s| s.id == h && s.ended_by_request(done)))
             {
                 run.state = RunState::Ended;
                 run.ended = Some(now());
@@ -1111,7 +1127,12 @@ impl Monitor {
         };
         let broke = self.incidents.failed(&r.id);
         let snap = r.snapshot(&self.history, at);
-        let state = if started.as_ref().is_some_and(|s| s.cancelled) {
+        let done_at = modified(&r.path.with_extension("done"));
+        // While a stop is still going on the run may already have ended because of it.
+        let asked = started.as_ref().is_some_and(|s| {
+            (s.cancelled || r.state != RunState::Running) && s.ended_by_request(done_at)
+        });
+        let state = if asked {
             "cancelled"
         } else {
             match r.state {
@@ -1151,7 +1172,7 @@ impl Monitor {
         let mut out = json!({
             "run": hex, "state": state, "exit": done["exit"], "seconds": snap["elapsed"], "percent": percent,
             "step": snap["step"], "tests": snap["tests"], "first_error": first_error,
-            "stalls": self.alerts.iter().filter(|(k, _)| k.starts_with(&id)).map(|(_, v)| v["kind"].clone()).collect::<Vec<_>>(),
+            "stalls": self.alerts.iter().filter(|(k, _)| k.starts_with(&alert_key(&id, ""))).map(|(_, v)| v["kind"].clone()).collect::<Vec<_>>(),
         });
         let key = self
             .tasks()
@@ -1262,7 +1283,7 @@ impl Monitor {
         let alerts: Vec<Value> = self
             .alerts
             .iter()
-            .filter(|(k, _)| mine.iter().any(|r| k.starts_with(&r.id)))
+            .filter(|(k, _)| mine.iter().any(|r| k.starts_with(&alert_key(&r.id, ""))))
             .map(|(_, v)| v.clone())
             .collect();
         view["alerts"] = clean(json!(alerts));
@@ -1478,12 +1499,12 @@ impl Monitor {
         })
         .flatten()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["log"].as_str().map(PathBuf::from));
+        .and_then(|v| v["log"].as_str().map(real_path));
         let run = key.and_then(|k| self.runs.get(&k));
         let path = if what == "slow" {
             let path = self.paths.data.join("slow-report.md");
             if let Some(r) = run {
-                let _ = std::fs::write(&path, r.slow_report(&self.history));
+                let _ = std::fs::write(&path, clean_names(&r.slow_report(&self.history)));
             }
             Some(path)
         } else {
@@ -1798,6 +1819,22 @@ fn tail_lines(path: &Path, n: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(n)..].to_vec()
 }
 
+/// A path as a saved run keeps it, with the profile folder written as `%USERPROFILE%`, back to where the file is.
+fn real_path(kept: &str) -> PathBuf {
+    match (
+        kept.strip_prefix("%USERPROFILE%"),
+        std::env::var("USERPROFILE"),
+    ) {
+        (Some(rest), Ok(profile)) => PathBuf::from(format!("{profile}{rest}")),
+        _ => PathBuf::from(kept),
+    }
+}
+
+/// What a warning is filed under: the run, then the kind.  The bar keeps "0131-120000-app" apart from "0131-120000-app2".
+fn alert_key(run: &str, kind: &str) -> String {
+    format!("{run}|{kind}")
+}
+
 /// The number a run started by `check.py` carries: the 16 hex digits ending its log's name.
 pub fn hex_of(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().into_owned();
@@ -1842,6 +1879,158 @@ mod pile_up_tests {
         let own = data.to_string_lossy().replace('/', "\\");
         let kept = m.runs.keys().filter(|k| k.starts_with(&own)).count();
         assert_eq!(kept, left, "runs remembered");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+}
+
+#[cfg(test)]
+mod stop_and_saved_tests {
+    use super::*;
+
+    fn fresh(name: &str) -> (PathBuf, Monitor) {
+        let data = std::env::temp_dir().join(format!("spine-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(std::fs::create_dir_all(data.join("runs")).is_ok());
+        let m = Monitor::new(Paths { data: data.clone() }, false, false);
+        (data, m)
+    }
+
+    const HEX: &str = "00000000000000aa";
+
+    /// A run whose wrapper has just written its last words, as check.py leaves it.
+    fn ended_run(m: &mut Monitor, data: &Path, text: &str) -> String {
+        let log = data
+            .join("runs")
+            .join(format!("check-20261231-120000-{HEX}.log"));
+        let start = format!("[check] run: demo\n[check] receipt\n{text}");
+        assert!(std::fs::write(&log, &start).is_ok());
+        assert!(std::fs::write(log.with_extension("err"), "").is_ok());
+        let done = json!({"exit": 130, "out": start.len(), "err": 0, "ms": 5, "doubt": ""});
+        assert!(std::fs::write(log.with_extension("done"), done.to_string()).is_ok());
+        append(&log, "\n[check] exit 130\n");
+        let key = log.to_string_lossy().to_string();
+        m.runs.insert(key.clone(), Run::new(&log, Some(now())));
+        key
+    }
+
+    fn started(stop_at: f64, cancelled: bool) -> control::Started {
+        control::Started {
+            id: HEX.into(),
+            at: now(),
+            stop_at,
+            cancelled,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_run_stopped_on_request_is_not_reported_as_a_failure() {
+        let look = |entry: Option<control::Started>| {
+            let (data, mut m) = fresh("asked");
+            m.control.table.extend(entry);
+            let words = "Traceback (most recent call last):\nKeyboardInterrupt\n";
+            let key = ended_run(&mut m, &data, words);
+            m.read_logs();
+            let state = m.runs.get(&key).map(|r| r.state);
+            let said = m.run_brief(HEX)["state"].clone();
+            let told = m.incidents.list.iter().any(|i| i["severity"] == "error");
+            let filed = files(&data.join("errors"), ".txt").len();
+            let _ = std::fs::remove_dir_all(&data);
+            (state, said, told, filed)
+        };
+        // The stop is still going on (not yet "cancelled") while the wrapper writes its end.
+        let (state, said, told, filed) = look(Some(started(now() - 1.0, false)));
+        assert_eq!(state, Some(RunState::Ended));
+        assert_eq!(said, "cancelled");
+        assert!(!told, "a problem was reported");
+        assert_eq!(filed, 0, "an error summary was saved");
+        // After a restart of Spine the finished stop is all that is known.
+        assert!(!look(Some(started(0.0, true))).2);
+        // Nobody asked, or the command had failed before anybody did: a failure like any other.
+        for entry in [
+            None,
+            Some(started(now() + 60.0, false)),
+            Some(started(now() + 60.0, true)),
+            Some(started(now() - 3600.0, false)),
+        ] {
+            let (state, said, told, _) = look(entry);
+            assert_eq!(state, Some(RunState::Stopped));
+            assert_eq!(said, "failed");
+            assert!(told);
+        }
+    }
+
+    /// "Open log" on an earlier run said "That log is gone" for every log under the profile folder.
+    #[test]
+    fn the_log_a_saved_run_names_can_be_found_again() {
+        let profile = std::env::var("USERPROFILE").unwrap_or_default();
+        let log = format!("{profile}\\project\\build.log");
+        assert_eq!(real_path(&clean_names(&log)), PathBuf::from(&log));
+        assert_eq!(real_path("D:\\x.log"), PathBuf::from("D:\\x.log"));
+    }
+
+    /// The command prints an error on its way out, and Spine reads it before the wrapper has written the end.
+    #[test]
+    fn an_error_printed_during_a_stop_waits_for_how_the_stop_ends() {
+        for works in [true, false] {
+            let (data, mut m) = fresh("during");
+            m.control.table.push(started(now(), false));
+            let log = data
+                .join("runs")
+                .join(format!("check-20261231-120000-{HEX}.log"));
+            let words = "[check] run: demo\n[check] receipt\nerror: the work was cut off\n";
+            assert!(std::fs::write(&log, words).is_ok());
+            assert!(std::fs::write(log.with_extension("err"), "").is_ok());
+            let key = log.to_string_lossy().to_string();
+            m.runs.insert(key.clone(), Run::new(&log, Some(now())));
+            m.read_logs();
+            m.read_logs();
+            assert_eq!(m.runs.get(&key).map(|r| r.state), Some(RunState::Running));
+            assert!(m.incidents.list.is_empty(), "told too early");
+            m.control.finish_stop(HEX, works);
+            m.settle_cancelled();
+            m.read_logs();
+            assert_eq!(m.incidents.list.is_empty(), works);
+            let _ = std::fs::remove_dir_all(&data);
+        }
+    }
+
+    #[test]
+    fn a_warning_of_one_run_is_not_another_runs() {
+        let (data, mut m) = fresh("alerts");
+        m.alert("0131-120000-app2", "hung", "x", "y", "z");
+        let own = alert_key("0131-120000-app", "");
+        assert!(!m.alerts.iter().any(|(k, _)| k.starts_with(&own)));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// What outlives a log: the saved run, its summary, the slow report and the incident list.  The value is made
+    /// while the test runs, so none is written down anywhere.
+    #[test]
+    fn nothing_spine_saves_keeps_a_password_a_build_printed() {
+        let (data, mut m) = fresh("kept");
+        let word = format!("made{}up", std::process::id());
+        let line = format!("error: cannot reach postgres://me:{word}@db/x\n");
+        ended_run(&mut m, &data, &line);
+        m.read_logs();
+        let mut seen = 0;
+        let mut look = vec![data.clone()];
+        while let Some(folder) = look.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if !path.ends_with("runs") {
+                        look.push(path);
+                    }
+                    continue;
+                }
+                seen += 1;
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains(&word), "{} keeps it: {text}", path.display());
+            }
+        }
+        assert!(seen >= 4, "only {seen} files were saved");
         let _ = std::fs::remove_dir_all(&data);
     }
 }

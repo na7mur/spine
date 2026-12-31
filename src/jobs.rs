@@ -126,15 +126,19 @@ impl Jobs {
         let at = self.jobs.iter().position(|j| j.session == session);
         let old = at.map(|i| self.jobs.remove(i));
         let mut learned = false;
+        // How often a name has come by: the second "Run tests" of a list is not the first one.
+        let mut met: Vec<String> = vec![];
         let steps: Vec<Step> = list
             .iter()
             .take(60)
             .filter_map(|item| {
                 let name = clean_names(cut(item[0].as_str()?, 80));
                 let state = state(item[1].as_str()?);
+                let nth = met.iter().filter(|m| **m == name).count();
+                met.push(name.clone());
                 let before = old
                     .as_ref()
-                    .and_then(|j| j.steps.iter().find(|s| s.name == name));
+                    .and_then(|j| j.steps.iter().filter(|s| s.name == name).nth(nth));
                 let mut started = before.and_then(|s| s.started);
                 let mut seconds = before.and_then(|s| s.seconds);
                 if state == "now" {
@@ -264,6 +268,22 @@ mod tests {
         assert_eq!(view[0]["left"], 120.0);
         assert_eq!(view[0]["current"], "two");
         assert!(!jobs.report("not json", 161.0));
+    }
+
+    #[test]
+    fn two_steps_of_the_same_name_keep_their_own_times() {
+        let mut jobs = Jobs::default();
+        let list = |a: &str, b: &str| {
+            format!(r#"{{"s":"a","t":"demo","steps":[["Run tests","{a}"],["Run tests","{b}"]]}}"#)
+        };
+        jobs.report(&list("i", "p"), 100.0);
+        jobs.report(&list("c", "p"), 150.0);
+        let view = jobs.view(150.0);
+        assert_eq!(view[0]["steps"][0]["seconds"], 50.0);
+        assert!(view[0]["steps"][1]["seconds"].is_null(), "{view}");
+        jobs.report(&list("c", "i"), 150.0);
+        jobs.report(&list("c", "c"), 160.0);
+        assert_eq!(jobs.view(160.0)[0]["steps"][1]["seconds"], 10.0);
     }
 
     #[test]

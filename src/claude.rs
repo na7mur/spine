@@ -143,7 +143,53 @@ fn edit_config(file: &Path, entry: Option<&serde_json::Value>) -> bool {
     if !text.is_empty() && !backup.exists() && std::fs::write(&backup, &text).is_err() {
         return false;
     }
-    serde_json::to_string_pretty(&config).is_ok_and(|new| std::fs::write(file, new).is_ok())
+    serde_json::to_string_pretty(&config).is_ok_and(|new| replace_whole(file, &new))
+}
+
+/// Written beside the file and then put in its place, so a power cut never leaves half of Claude's settings.  A file
+/// that is a link, or a folder that takes no new file, is written in place as before.
+fn replace_whole(file: &Path, text: &str) -> bool {
+    use std::io::Write;
+    let link = std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink());
+    if !link {
+        let spare = file.with_extension("json.spine-new");
+        let done = std::fs::File::create(&spare)
+            .and_then(|mut f| {
+                f.write_all(text.as_bytes())?;
+                f.sync_all()
+            })
+            .is_ok()
+            && put_in_place(&spare, file);
+        if done {
+            return true;
+        }
+        let _ = std::fs::remove_file(&spare);
+    }
+    std::fs::write(file, text).is_ok()
+}
+
+/// `spare` becomes `file`.  A plain rename would give it the spare's permissions; ReplaceFileW keeps those of the file.
+fn put_in_place(spare: &Path, file: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReplaceFileW(
+            replaced: *const u16,
+            replacement: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *const u8,
+            reserved: *const u8,
+        ) -> i32;
+    }
+    if !file.exists() {
+        return std::fs::rename(spare, file).is_ok();
+    }
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (to, from) = (wide(file), wide(spare));
+    let none = std::ptr::null();
+    // SAFETY: both names end with a zero and outlive the call; the other pointers may be null.
+    unsafe { ReplaceFileW(to.as_ptr(), from.as_ptr(), std::ptr::null(), 0, none, none) != 0 }
 }
 
 /// A connector entry made by Spine: its own program started with `--mcp`.
@@ -257,6 +303,36 @@ pub fn connect(app: &Path, remove: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_settings_file_keeps_who_may_open_it_and_leaves_nothing_beside_it() {
+        let folder = std::env::temp_dir().join(format!("spine-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(std::fs::create_dir_all(&folder).is_ok());
+        let file = folder.join("settings.json");
+        assert!(replace_whole(&file, "one"), "a new file");
+        let icacls = |more: &[&str]| {
+            use std::os::windows::process::CommandExt;
+            let out = std::process::Command::new("icacls")
+                .arg(&file)
+                .args(more)
+                .creation_flags(0x0800_0000)
+                .output();
+            out.map(|o| o.stdout).unwrap_or_default()
+        };
+        let plain = icacls(&[]);
+        icacls(&["/grant", "*S-1-1-0:(R)"]);
+        let own = icacls(&[]);
+        assert_ne!(plain, own);
+        assert!(replace_whole(&file, "two"));
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some("two"));
+        assert!(icacls(&[]) == own, "its permissions changed");
+        assert_eq!(
+            std::fs::read_dir(&folder).map(Iterator::count).ok(),
+            Some(1)
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn the_connector_is_added_and_removed_without_touching_the_rest() {
