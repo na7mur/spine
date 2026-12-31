@@ -1792,7 +1792,8 @@ fn draw(c: &Canvas, s: &State) {
     for (i, (line, colour, heading)) in rows(s).iter().skip(s.scroll).take(ROWS).enumerate() {
         let y = 156.0 + i as f32 * 19.0;
         if *heading {
-            c.text_in((24.0, y), &line.to_lowercase(), 13.0, *colour, Face::Bold);
+            let words = fit(c, &line.to_lowercase(), 13.0, Face::Bold, 392.0);
+            c.text_in((24.0, y), &words, 13.0, *colour, Face::Bold);
         } else {
             c.text_in((24.0, y), line, 11.5, *colour, Face::Mono);
         }

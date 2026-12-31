@@ -783,7 +783,12 @@ fn main() {
         return;
     }
     if wanted("--save-adapter") {
-        let word = |flag: &str| after(flag).map_or("", String::as_str);
+        // A flag with nothing after it must not take the next flag for its words.
+        let word = |flag: &str| {
+            after(flag)
+                .filter(|w| !w.starts_with("--"))
+                .map_or("", String::as_str)
+        };
         let result = adapters::save(
             &data_folder(),
             word("--save-adapter"),

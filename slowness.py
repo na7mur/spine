@@ -28,11 +28,11 @@ _HIDE = [(re.compile(pattern, re.I | re.M), shown) for pattern, shown in (
     (r"\b(authorization:\s*basic\s+)[\w+/=-]{6,}", r"\1<secret>"),
     (r"""([a-z0-9+.-]://)[^\s"'/@:]*:[^\s"'/]*@""", r"\1<secret>@"),
     (r"""\b(https?://)[^\s"'/@:<]+@""", r"\1<secret>@"),
-    (rf"((?:{_WORDS})[\w-]*)([ \t]*=[ \t]*)(?:{_QUOTED})", r"\1\2<secret>"),
-    (rf"""((?:{_WORDS})[\w-]*)=[^\s"',;]+""", r"\1=<secret>"),
+    (rf"((?:{_WORDS})[\w-]{{0,64}})([ \t]*=[ \t]*)(?:{_QUOTED})", r"\1\2<secret>"),
+    (rf"""((?:{_WORDS})[\w-]{{0,64}})=[^\s"',;]+""", r"\1=<secret>"),
     (r"""(^|\s)(--[\w-]*(?:token|password|passwd|secret|api-?key))[ \t]+(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)|[^\s"'-]\S*)""",
      r"\1\2 <secret>"),
-    (rf"""((?:{_CLEAR})[\w-]*)(\\?["']?\s*:\s*)(?:{_QUOTED}|[^\s"',;]+)""", r"\1\2<secret>"),
+    (rf"""((?:{_CLEAR})[\w-]{{0,64}})(\\?["']?\s*:\s*)(?:{_QUOTED}|[^\s"',;]+)""", r"\1\2<secret>"),
 )]
 
 

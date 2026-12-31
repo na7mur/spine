@@ -75,37 +75,77 @@ pub fn save(
         );
     }
     let all = folder(data);
-    let (home, fresh) = (all.join(&own), all.join(format!(".new-{own}")));
+    let home = all.join(&own);
     let failed = |what: &str, e: std::io::Error| format!("Spine could not {what}: {e}");
-    if fresh.exists() {
-        std::fs::remove_dir_all(&fresh).map_err(|e| failed("clear an unfinished copy", e))?;
-    }
+    let stamp = format!("{}-{:.0}", std::process::id(), now() * 1000.0);
+    let fresh = all.join(format!(".new-{own}-{stamp}"));
+    let old = all.join(format!(".old-{own}"));
     std::fs::create_dir_all(&fresh).map_err(|e| failed("make its folder", e))?;
-    std::fs::copy(program, fresh.join("spine.exe")).map_err(|e| failed("copy the program", e))?;
-    let at = now();
-    let words = json!({"name": name, "for": short(about, 300), "project": short(project, 200),
-                       "saved": at, "made_with": env!("CARGO_PKG_VERSION")});
-    std::fs::write(fresh.join(ABOUT), format!("{words:#}\n"))
-        .map_err(|e| failed("write what it is", e))?;
-    if home.exists() {
-        // The earlier ones move along, and the one that was there joins them.
-        let kept = fresh.join(EARLIER);
-        if home.join(EARLIER).is_dir() {
-            std::fs::rename(home.join(EARLIER), &kept)
-                .map_err(|e| failed("keep the earlier ones", e))?;
-        }
-        std::fs::create_dir_all(&kept).map_err(|e| failed("keep the earlier one", e))?;
-        let number = (1..)
-            .find(|n| !kept.join(n.to_string()).exists())
-            .unwrap_or(1);
-        std::fs::rename(&home, kept.join(number.to_string()))
-            .map_err(|e| failed("keep the earlier one (is it running?)", e))?;
+    let words = json!({"name": name, "for": short(about, 220), "project": short(project, 200),
+                       "saved": now(), "made_with": env!("CARGO_PKG_VERSION")});
+    let made = std::fs::copy(program, fresh.join("spine.exe"))
+        .and_then(|_| std::fs::write(fresh.join(ABOUT), format!("{words:#}\n")))
+        .map_err(|e| failed("copy the program", e))
+        .and_then(|()| {
+            tuck_away(&old, &home).map_err(|e| failed("keep the earlier one", e))?;
+            if home.exists() {
+                std::fs::rename(&home, &old)
+                    .map_err(|e| failed("move the earlier one aside (is it running?)", e))?;
+            }
+            std::fs::rename(&fresh, &home).map_err(|e| {
+                let _ = std::fs::rename(&old, &home);
+                failed("put it in its place", e)
+            })
+        });
+    if let Err(why) = made {
+        // Only what this call made itself: its folder has a name of its own.
+        let _ = std::fs::remove_dir_all(&fresh);
+        return Err(why);
     }
-    std::fs::rename(&fresh, &home).map_err(|e| failed("put it in its place", e))?;
+    let had = old.exists();
+    tuck_away(&old, &home).map_err(|e| failed("put the earlier one in its folder", e))?;
+    let note = if had {
+        " The one before it is kept in its folder \"earlier\"."
+    } else {
+        ""
+    };
     Ok(format!(
-        "Saved the adapter \"{name}\" in {}",
+        "Saved the adapter \"{name}\" in {}.{note}",
         home.display()
     ))
+}
+
+/// Puts the adapter that was moved aside, with the ones before it, under `earlier` of the one now in its place.  When
+/// nothing is in its place (a save was cut off there) it goes back.  Nothing is ever deleted or written over.
+fn tuck_away(old: &Path, home: &Path) -> std::io::Result<()> {
+    if !old.exists() {
+        return Ok(());
+    }
+    if !home.exists() {
+        return std::fs::rename(old, home);
+    }
+    let kept = home.join(EARLIER);
+    std::fs::create_dir_all(&kept)?;
+    let free = |from: u32| {
+        (from..)
+            .find(|n| !kept.join(n.to_string()).exists())
+            .unwrap_or(from)
+    };
+    let mut before: Vec<(u32, PathBuf)> = std::fs::read_dir(old.join(EARLIER))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, e.path())))
+        .collect();
+    before.sort();
+    let mut last = 0;
+    for (n, path) in before {
+        last = free(n);
+        std::fs::rename(path, kept.join(last.to_string()))?;
+    }
+    // Empty by now; when it is not, it stays where it is and moves along.
+    let _ = std::fs::remove_dir(old.join(EARLIER));
+    std::fs::rename(old, kept.join(free(last + 1).to_string()))
 }
 
 /// Every adapter that is whole, newest first.
@@ -196,6 +236,61 @@ mod tests {
         );
         assert!(read_text(&first.join(ABOUT)).is_some_and(|t| t.contains("reads the shop's log")));
         assert_eq!(list(&data).len(), 1);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The PC goes off between any two steps of a save: what was kept is still there after the next one.
+    #[test]
+    fn a_save_that_was_cut_off_loses_nothing() {
+        for in_place in [false, true] {
+            let (data, exe) = fresh("cut");
+            for bytes in [b"MZ one", b"MZ two"] {
+                assert!(std::fs::write(&exe, bytes).is_ok());
+                assert!(save(&data, "shop", &exe, "", "").is_ok());
+            }
+            let home = folder(&data).join("shop");
+            assert!(std::fs::rename(&home, folder(&data).join(".old-shop")).is_ok());
+            if in_place {
+                assert!(std::fs::create_dir_all(&home).is_ok());
+                assert!(std::fs::write(home.join("spine.exe"), b"MZ six").is_ok());
+            }
+            assert!(std::fs::write(&exe, b"MZ end").is_ok());
+            assert!(save(&data, "shop", &exe, "", "").is_ok());
+            let mut kept: Vec<Vec<u8>> = std::fs::read_dir(home.join(EARLIER))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| std::fs::read(e.path().join("spine.exe")).ok())
+                .collect();
+            kept.sort();
+            let mut all: Vec<Vec<u8>> = vec![b"MZ one".to_vec(), b"MZ two".to_vec()];
+            if in_place {
+                all.insert(1, b"MZ six".to_vec());
+            }
+            assert_eq!(kept, all);
+            assert_eq!(
+                std::fs::read(home.join("spine.exe")).ok(),
+                Some(b"MZ end".to_vec())
+            );
+            let _ = std::fs::remove_dir_all(&data);
+        }
+    }
+
+    /// An adapter that is running cannot be moved: the new one is refused, and the old one keeps all it has.
+    #[test]
+    fn a_save_that_is_refused_leaves_the_old_one_whole() {
+        let (data, exe) = fresh("busy");
+        for _ in 0..2 {
+            assert!(save(&data, "shop", &exe, "", "").is_ok());
+        }
+        let home = folder(&data).join("shop");
+        let open = std::fs::File::open(home.join("spine.exe"));
+        let said = save(&data, "shop", &exe, "", "");
+        assert!(said.is_err(), "{said:?}");
+        drop(open);
+        assert_eq!(list(&data).first().map(|a| a["earlier"] == 1), Some(true));
+        let left = std::fs::read_dir(folder(&data)).map_or(0, Iterator::count);
+        assert_eq!(left, 1, "an unfinished copy was left");
         let _ = std::fs::remove_dir_all(&data);
     }
 

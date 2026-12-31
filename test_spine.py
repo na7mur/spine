@@ -556,7 +556,7 @@ class Accuracy(unittest.TestCase):
             slowness.hide_secrets = real
 
     def test_one_very_long_line_does_not_hold_the_answer_up(self):
-        for unit in ("a.b-", "a/b:", "word ", "--x ", '"', "\\", "a = ", "a: "):
+        for unit in ("a.b-", "key-", "a/b:", "word ", "--x ", '"', "\\", "a = ", "a: "):
             line = unit * (40_000 // len(unit))
             began = time.perf_counter()
             self.assertEqual(slowness.hide_secrets(line), line)
