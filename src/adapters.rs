@@ -75,11 +75,24 @@ pub fn save(
         );
     }
     let all = folder(data);
+    // "C# tests" and "C++ tests" make the same folder name: the second gets a folder of its own.
+    let aside = |own: &str| all.join(format!(".old-{own}"));
+    let free_for_this = |own: &String| {
+        let there = name_in(&all.join(own)).or_else(|| name_in(&aside(own)));
+        match there {
+            Some(other) => same_name(&other, &name),
+            None => !all.join(own).exists(),
+        }
+    };
+    let own = std::iter::once(own.clone())
+        .chain((2..).map(|n| format!("{own}-{n}")))
+        .find(free_for_this)
+        .unwrap_or(own);
     let home = all.join(&own);
     let failed = |what: &str, e: std::io::Error| format!("Spine could not {what}: {e}");
     let stamp = format!("{}-{:.0}", std::process::id(), now() * 1000.0);
     let fresh = all.join(format!(".new-{own}-{stamp}"));
-    let old = all.join(format!(".old-{own}"));
+    let old = aside(&own);
     std::fs::create_dir_all(&fresh).map_err(|e| failed("make its folder", e))?;
     let words = json!({"name": name, "for": short(about, 220), "project": short(project, 200),
                        "saved": now(), "made_with": env!("CARGO_PKG_VERSION")});
@@ -89,10 +102,10 @@ pub fn save(
         .and_then(|()| {
             tuck_away(&old, &home).map_err(|e| failed("keep the earlier one", e))?;
             if home.exists() {
-                std::fs::rename(&home, &old)
+                moved(&home, &old)
                     .map_err(|e| failed("move the earlier one aside (is it running?)", e))?;
             }
-            std::fs::rename(&fresh, &home).map_err(|e| {
+            moved(&fresh, &home).map_err(|e| {
                 let _ = std::fs::rename(&old, &home);
                 failed("put it in its place", e)
             })
@@ -103,16 +116,37 @@ pub fn save(
         return Err(why);
     }
     let had = old.exists();
-    tuck_away(&old, &home).map_err(|e| failed("put the earlier one in its folder", e))?;
-    let note = if had {
-        " The one before it is kept in its folder \"earlier\"."
-    } else {
-        ""
+    // The new one is in place whatever happens now; what cannot be tidied is tidied by the next save.
+    let note = match tuck_away(&old, &home) {
+        Ok(()) if had => " The one before it is kept in its folder \"earlier\".",
+        Ok(()) => "",
+        Err(_) => " The one before it is kept beside it for now.",
     };
     Ok(format!(
         "Saved the adapter \"{name}\" in {}.{note}",
         home.display()
     ))
+}
+
+fn name_in(home: &Path) -> Option<String> {
+    let about: Value = serde_json::from_str(&read_text(&home.join(ABOUT))?).ok()?;
+    about["name"].as_str().map(str::to_string)
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    let plain = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+    plain(a) == plain(b)
+}
+
+/// Windows moves no folder while a file in it is open, and a window reads each list once a second: try for a second.
+fn moved(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..10 {
+        if std::fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::fs::rename(from, to)
 }
 
 /// Puts the adapter that was moved aside, with the ones before it, under `earlier` of the one now in its place.  When
@@ -145,7 +179,7 @@ fn tuck_away(old: &Path, home: &Path) -> std::io::Result<()> {
     }
     // Empty by now; when it is not, it stays where it is and moves along.
     let _ = std::fs::remove_dir(old.join(EARLIER));
-    std::fs::rename(old, kept.join(free(last + 1).to_string()))
+    moved(old, &kept.join(free(last + 1).to_string()))
 }
 
 /// Every adapter that is whole, newest first.
@@ -154,7 +188,14 @@ pub fn list(data: &Path) -> Vec<Value> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // One moved aside by a save that was cut off is still the one there is.
+            match name.strip_prefix(".old-") {
+                Some(own) => !folder(data).join(own).exists(),
+                None => !name.starts_with('.'),
+            }
+        })
         .filter_map(|e| {
             let home = e.path();
             let mut one: Value = serde_json::from_str(&read_text(&home.join(ABOUT))?).ok()?;
@@ -213,7 +254,7 @@ mod tests {
         assert!(list(&data).is_empty());
         assert!(save(
             &data,
-            "Shop: caf\u{e9} tests",
+            "Shop caf\u{e9} tests",
             &exe,
             "reads  the\nshop's log",
             "shop"
@@ -222,7 +263,7 @@ mod tests {
         let home = folder(&data).join("shop-caf\u{e9}-tests");
         for (n, bytes) in [(1, b"MZ two"), (2, b"MZ six")] {
             assert!(std::fs::write(&exe, bytes).is_ok());
-            assert!(save(&data, "shop caf\u{e9} tests", &exe, "", "").is_ok());
+            assert!(save(&data, "shop  caf\u{e9} tests", &exe, "", "").is_ok());
             assert_eq!(
                 std::fs::read(home.join("spine.exe")).ok().as_deref(),
                 Some(&bytes[..])
@@ -250,6 +291,7 @@ mod tests {
             }
             let home = folder(&data).join("shop");
             assert!(std::fs::rename(&home, folder(&data).join(".old-shop")).is_ok());
+            assert_eq!(list(&data).len(), 1, "it is still shown");
             if in_place {
                 assert!(std::fs::create_dir_all(&home).is_ok());
                 assert!(std::fs::write(home.join("spine.exe"), b"MZ six").is_ok());
@@ -291,6 +333,21 @@ mod tests {
         assert_eq!(list(&data).first().map(|a| a["earlier"] == 1), Some(true));
         let left = std::fs::read_dir(folder(&data)).map_or(0, Iterator::count);
         assert_eq!(left, 1, "an unfinished copy was left");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn two_names_that_make_one_folder_name_are_two_adapters() {
+        let (data, exe) = fresh("twins");
+        for name in ["C# tests", "C++ tests", "c# Tests", "C++ tests"] {
+            assert!(save(&data, name, &exe, "", "").is_ok());
+        }
+        let mut all: Vec<String> = list(&data)
+            .iter()
+            .map(|a| format!("{} {}", a["name"].as_str().unwrap_or(""), a["earlier"]))
+            .collect();
+        all.sort();
+        assert_eq!(all, ["C++ tests 1", "c# Tests 1"]);
         let _ = std::fs::remove_dir_all(&data);
     }
 

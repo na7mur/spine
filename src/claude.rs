@@ -290,14 +290,16 @@ pub fn connect(app: &Path, remove: bool) -> bool {
     if there {
         return ok;
     }
-    ok && program.is_some_and(|program| {
+    // Whatever went wrong above: the entry that was there has been taken out, so this one must go in.
+    let added = program.is_some_and(|program| {
         let mut args: Vec<&std::ffi::OsStr> = ["mcp", "add", "--scope", "user", "spine", "--"]
             .map(std::ffi::OsStr::new)
             .to_vec();
         args.push(server.as_os_str());
         args.push(std::ffi::OsStr::new("--mcp"));
         quiet(&program, &args)
-    })
+    });
+    ok && added
 }
 
 #[cfg(test)]

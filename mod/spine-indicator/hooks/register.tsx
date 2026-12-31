@@ -4,7 +4,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { SpineView } from '../types'
-import { BUILD_COMMAND, fitJob, ownJob, watchedAfter } from './logic'
+import { afterUpdate, BUILD_COMMAND, fitJob, ownJob, watchedAfter } from './logic'
 
 const PANE = 'spine'
 const view = atom({ plugin: 'spine-indicator', key: 'view' } as const, null, { shape: 'view-3' })
@@ -62,10 +62,9 @@ export const register: Register = on => {
       const id = String((ran as any).result?.task?.id ?? todos.length + 1)
       todos = [...todos.filter(t => t[0] !== id), [id, call.subject, 'p']]
     } else if (e.tool === 'TaskUpdate') {
-      todos =
-        call.status === 'deleted'
-          ? todos.filter(t => t[0] !== String(call.taskId))
-          : todos.map(t => (t[0] === String(call.taskId) ? [t[0], call.subject ?? t[1], call.status ? code(call.status) : t[2]] : t))
+      const after = afterUpdate(todos, call)
+      if (!after) return ran
+      todos = after
     } else return ran
     box.unsent = fitJob(
       await $.session.id(),

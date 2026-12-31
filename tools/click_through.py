@@ -171,7 +171,7 @@ def get(path, method="GET"):
     return json.loads(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10).read())
 
 
-TABS = ((1, "errors"), (2, "details"), (3, "slow"), (0, "main"))
+TABS = ((1, "errors"), (2, "details"), (3, "slow"), (4, "adapters"), (0, "main"))
 WORDS = (24, 77, 139, 204, 257)                  # where the words of the five tabs start, as drawn
 
 
