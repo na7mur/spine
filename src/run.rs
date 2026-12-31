@@ -1,8 +1,10 @@
 // Spine. Copyright (c) 2026 Red CodeK and na7mur. All rights reserved.
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 //! One watched log: what step it is on, how long is left, and what went wrong.
+use crate::crash::{Crash, Tracker};
 use crate::history::{junit_cases, History};
 use crate::re;
+use crate::tally::Tally;
 use crate::text::{self, clean, cut, median, round, skip, span};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
@@ -19,80 +21,12 @@ const FAILURE: &str = r"^error\[E\d+\]:|^error: (?:could not compile|test failed
 const POWERSHELL_ERROR: &str = r"^\s*\+?\s*FullyQualifiedErrorId\s*:\s*\S";
 /// A test runner's closing line, whole: a count quoted inside other words is not one.
 const SUMMARY: &str = r"^(?:=+ )?(?:\d+ [A-Za-z ]+?(?:, )?)+ in [\d.]+s(?: \([^)]*\))?(?: =+)?$|^(?:=+ )?no tests ran in [\d.]+s|^test result: ";
+/// The most lines kept around the errors of a run, and the most problems waiting to be told.
+const CONTEXT: usize = 400;
+const PENDING: usize = 200;
 const ANSI: &str = r"\x1b\[[0-9;?]*[ -/]*[@-~]";
 const SOFT: &str =
     r"^fatal: |^Traceback |SystemExit|was not found|is missing|^ERROR[: ]|panicked at";
-
-/// The script's own error, when a script step crashed: the last Python traceback (the exception and the file and line
-/// it was raised from), a Node "Error: ... at file:line", or a shell "file: line N: ...".
-fn script_crash(log: &str) -> Option<String> {
-    let name = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or(p).to_string();
-    if let Some(start) = log.rfind("Traceback (most recent call last):") {
-        let lines: Vec<&str> = log[start..].lines().skip(1).collect();
-        let last_frame = lines
-            .iter()
-            .rposition(|l| re!(r#"^\s+File "[^"]+", line \d+"#).is_match(l));
-        let at = last_frame.and_then(|i| {
-            re!(r#"File "([^"]+)", line (\d+)"#)
-                .captures(lines[i])
-                .map(|c| format!("{}:{}", name(&c[1]), &c[2]))
-        });
-        let exception = lines
-            .iter()
-            .skip(last_frame.map_or(0, |i| i + 1))
-            .find(|l| !l.starts_with(' ') && !l.trim().is_empty())
-            .map(|l| cut(l.trim(), 160).to_string());
-        if let Some(exception) = exception {
-            return Some(match at {
-                Some(at) => format!("Python stopped with an error: {exception} ({at})"),
-                None => format!("Python stopped with an error: {exception}"),
-            });
-        }
-    }
-    if let Some(c) = re!(r"(?m)^(?:Uncaught )?((?:\w+)?Error: .+)\r?\n(?:.*\n)*?\s+at (?:.* \()?([^()\n]+?):(\d+):\d+\)?").captures(log) {
-        return Some(format!("Node stopped with an error: {} ({}:{})", cut(c[1].trim(), 160), name(&c[2]), &c[3]));
-    }
-    // PowerShell 7: "Exception: C:\x\run.ps1:25", a "Line |" excerpt, and the message after the "~~~" marks.
-    let log = &re!(ANSI).replace_all(log, "").into_owned();
-    if let Some(c) = re!(r"(?m)^\w*(?:Exception|Error): (.+\.ps1):(\d+)\s*$")
-        .captures_iter(log)
-        .last()
-    {
-        let after = &log[c.get(0).map_or(0, |m| m.end())..];
-        let said = re!(r"(?m)^\s+\| ([^~\s].*)$")
-            .captures(after)
-            .map(|m| cut(m[1].trim(), 160).to_string());
-        if let Some(said) = said {
-            return Some(format!(
-                "PowerShell stopped with an error: {said} ({}:{})",
-                name(&c[1]),
-                &c[2]
-            ));
-        }
-    }
-    // Windows PowerShell 5: the message, then "At C:\x\run.ps1:25 char:5".
-    if let Some(c) = re!(r"(?m)^(\S[^\r\n]*)\r?\n\s*At (.+\.ps1):(\d+) char:\d+")
-        .captures_iter(log)
-        .last()
-    {
-        return Some(format!(
-            "PowerShell stopped with an error: {} ({}:{})",
-            cut(c[1].trim(), 160),
-            name(&c[2]),
-            &c[3]
-        ));
-    }
-    re!(r"(?m)^(\S+\.(?:sh|bash)): line (\d+): (.+)")
-        .captures(log)
-        .map(|c| {
-            format!(
-                "A shell script stopped: {} ({}:{})",
-                cut(c[3].trim(), 160),
-                name(&c[1]),
-                &c[2]
-            )
-        })
-}
 
 /// The first panic a Rust program printed: what it said and "file:line".  The message is on the next line; before Rust
 /// 1.73 it stood in quotes before the place.
@@ -626,6 +560,469 @@ mod tests {
         .diagnose()
         .0;
         assert_eq!(node, "Node stopped with an error: Error: boom (a.js:3)");
+    }
+
+    /// The same, on the error stream, where scripts write theirs.
+    fn failed(errors: &[&str], exit: i64) -> Run {
+        let h = History::default();
+        let mut run = Run::new(Path::new("x.log"), Some(1_797_000_000.0));
+        for line in errors {
+            run.feed(&h, line, true, 1_797_000_001.0);
+        }
+        run.feed(&h, &format!("[check] exit {exit}"), false, 1_797_000_001.0);
+        run
+    }
+
+    #[test]
+    fn a_long_python_trace_is_read_to_its_end() {
+        let mut lines = vec!["Traceback (most recent call last):".to_string()];
+        for n in 1..12 {
+            lines.push(format!("  File \"C:\\work\\ship.py\", line {n}, in f"));
+            lines.push("    return f(n - 1)".into());
+            lines.push("           ^^^^^^^^".into());
+        }
+        lines.push(
+            "  File \"C:\\Programs\\Python311\\Lib\\json\\decoder.py\", line 355, in raw_decode"
+                .into(),
+        );
+        lines.push("    raise JSONDecodeError(\"Expecting value\", s, err.value)".into());
+        lines.push("json.decoder.JSONDecodeError: Expecting value: line 1 column 1".into());
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let run = failed(&lines, 1);
+        assert_eq!(
+            run.diagnose().0,
+            "Python stopped with an error: json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (ship.py:11)"
+        );
+        let shown = run.key_lines();
+        assert!(
+            shown.last().is_some_and(|l| l.contains("JSONDecodeError")),
+            "{shown:?}"
+        );
+        assert!(!shown.iter().any(|l| l.contains("^^^")), "{shown:?}");
+        // The module that is missing is named however long the trace is.
+        let mut missing = lines[..34].to_vec();
+        missing.push("ModuleNotFoundError: No module named 'left_pad'");
+        let why = failed(&missing, 1).diagnose().0;
+        assert_eq!(why, "Python is missing the module left_pad.");
+        let unread = failed(
+            &[
+                "  File \"C:\\work\\a.py\", line 1",
+                "    x = (1,",
+                "        ^",
+                "SyntaxError: '(' was never closed",
+            ],
+            1,
+        );
+        assert_eq!(
+            unread.diagnose().0,
+            "Python stopped with an error: SyntaxError: '(' was never closed (a.py:1)"
+        );
+    }
+
+    #[test]
+    fn a_trace_that_was_only_printed_changes_no_verdict() {
+        for trace in [
+            vec![
+                "Traceback (most recent call last):",
+                "  File \"a.py\", line 1, in f",
+                "ValueError: handled",
+            ],
+            vec!["Error: handled", "    at run (C:\\w\\a.js:3:9)"],
+            vec!["'x' is not recognized as an internal or external command,"],
+        ] {
+            let run = fed(&[&trace[..], &["5 passed in 1.00s"]].concat());
+            assert_eq!(run.verdict_from_log(), State::Passed, "{trace:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_far_above_the_end_gives_way_to_a_later_one() {
+        let mut lines = vec![
+            "Traceback (most recent call last):",
+            "  File \"a.py\", line 1, in f",
+            "ValueError: handled",
+        ];
+        lines.extend(["working"; 60]);
+        assert!(failed(&lines, 1).diagnose().0.contains("handled"));
+        lines.push("error: disk full");
+        let why = failed(&lines, 1).diagnose().0;
+        assert_eq!(why, "An error line: disk full");
+    }
+
+    #[test]
+    fn a_line_that_only_looks_like_pytests_changes_no_verdict_and_no_reason() {
+        let line = "ERROR worker.py::run - retrying";
+        let run = fed(&[line, "5 passed in 1.00s"]);
+        assert_eq!(run.verdict_from_log(), State::Passed);
+        assert_eq!(run.tests_failed(), 0);
+        assert!(!run.reports_failure());
+        let run = failed(
+            &[
+                "ERROR loader.py - retrying",
+                "Traceback (most recent call last):",
+                "  File \"C:\\w\\a.py\", line 3, in f",
+                "ValueError: bad",
+            ],
+            1,
+        );
+        assert_eq!(
+            run.diagnose().0,
+            "Python stopped with an error: ValueError: bad (a.py:3)"
+        );
+    }
+
+    #[test]
+    fn two_files_that_do_not_load_do_not_swap_their_reasons() {
+        let why = |first: &str| {
+            fed(&[
+                "E   NameError: name 'x' is not defined",
+                "E   SyntaxError: invalid syntax",
+                first,
+                "ERROR t/test_b.py",
+                "2 errors in 0.11s",
+            ])
+            .diagnose()
+            .0
+        };
+        assert_eq!(
+            why("ERROR t/test_a.py"),
+            "A test file could not be loaded: t/test_a.py"
+        );
+        assert_eq!(
+            why("ERROR t/test_a.py - NameError: name 'x' is not defined"),
+            "A test file could not be loaded: t/test_a.py (NameError: name 'x' is not defined)"
+        );
+    }
+
+    #[test]
+    fn a_shells_remark_gives_way_to_a_compilers_error() {
+        let h = History::default();
+        let run = |errors: &[&str], out: &[&str]| {
+            let mut run = Run::new(Path::new("x.log"), Some(1_797_000_000.0));
+            for line in errors {
+                run.feed(&h, line, true, 1_797_000_001.0);
+            }
+            for line in out {
+                run.feed(&h, line, false, 1_797_000_001.0);
+            }
+            run.feed(&h, "[check] exit 1", false, 1_797_000_001.0);
+            run
+        };
+        let lost = "'vswhere.exe' is not recognized as an internal or external command,";
+        let real = "a.cpp(3): error C2065: 'x': undeclared identifier";
+        assert_eq!(run(&[lost], &[real]).diagnose().0, format!("Error: {real}"));
+        // The line that only says a command failed is no better reason.
+        let repeats =
+            "a.targets(5,5): error MSB3073: The command \"vswhere.exe\" exited with code 9009.";
+        assert_eq!(
+            run(&[lost], &[repeats]).diagnose().0,
+            "A program was not found: vswhere.exe"
+        );
+        let warned =
+            "./build.sh: line 5: warning: command substitution: ignored null byte in input";
+        assert!(!run(&[warned], &[]).diagnose().0.contains("shell"));
+    }
+
+    #[test]
+    fn the_lines_shown_belong_to_the_reason_given() {
+        let mut lines = vec![
+            "error[E0308]: mismatched types",
+            "  --> src/lib.rs:3:5",
+            "error: could not compile `x` (lib) due to 1 previous error",
+            "Traceback (most recent call last):",
+        ];
+        for _ in 0..5 {
+            lines.push("  File \"C:\\w\\build.py\", line 9, in step");
+            lines.push("    run(command)");
+        }
+        lines.push(
+            "subprocess.CalledProcessError: Command 'cargo' returned non-zero exit status 101.",
+        );
+        let run = failed(&lines, 1);
+        assert!(run.diagnose().0.starts_with("Rust did not compile"));
+        let shown = run.key_lines().join("\n");
+        assert!(shown.contains("E0308"), "{shown}");
+    }
+
+    #[test]
+    fn thousands_of_error_lines_keep_the_first_and_do_not_pile_up() {
+        let lines: Vec<String> = (0..3000)
+            .map(|n| format!("error: thing {n} broke"))
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let run = failed(&lines, 1);
+        assert!(run.context.len() <= CONTEXT);
+        assert_eq!(run.diagnose().0, "An error line: thing 0 broke");
+    }
+
+    #[test]
+    fn a_place_far_above_a_node_error_is_not_its_place() {
+        let inside = "    at Module._load (node:internal/modules/cjs/loader:1443:12)";
+        let mut lines = vec!["checking src/a.ts:12"];
+        lines.extend(["working"; 20]);
+        lines.extend(["Error: ENOENT: no such file", inside]);
+        assert_eq!(
+            failed(&lines, 1).diagnose().0,
+            "Node stopped with an error: Error: ENOENT: no such file"
+        );
+    }
+
+    #[test]
+    fn a_library_is_known_wherever_python_is_installed() {
+        for library in [
+            r"C:\miniconda3\Lib\subprocess.py",
+            r"C:\Users\me\anaconda3\envs\web\Lib\subprocess.py",
+            r"C:\hostedtoolcache\windows\Python\3.11.9\x64\Lib\subprocess.py",
+            r"C:\uv\python\cpython-3.12.4-windows-x86_64-none\Lib\subprocess.py",
+            r"C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.11_3.11_x64__q\Lib\subprocess.py",
+            "/usr/lib/python3.12/subprocess.py",
+        ] {
+            let last = format!("  File \"{library}\", line 571, in run");
+            let run = failed(
+                &[
+                    "Traceback (most recent call last):",
+                    "  File \"C:\\w\\lib\\a.py\", line 3, in f",
+                    &last,
+                    "ValueError: bad",
+                ],
+                1,
+            );
+            assert!(run.diagnose().0.ends_with("(a.py:3)"), "{library}");
+        }
+    }
+
+    #[test]
+    fn expected_failures_are_not_failed_tests() {
+        for (ran, end, counts) in [
+            ("Ran 1 test in 0.000s", "OK (expected failures=1)", (1, 0)),
+            (
+                "Ran 4 tests in 0.000s",
+                "FAILED (failures=1, expected failures=2)",
+                (4, 1),
+            ),
+            (
+                "Ran 2 tests in 0.000s",
+                "FAILED (unexpected successes=1)",
+                (2, 1),
+            ),
+        ] {
+            let mut run = failed(&[ran, "", end], 0);
+            run.state = State::Ended;
+            assert_eq!(run.counts(), counts, "{end}");
+        }
+    }
+
+    #[test]
+    fn a_node_crash_is_named_from_nodes_real_output() {
+        // Real output of Node 24, shortened.
+        let inside = "    at Module._load (node:internal/modules/cjs/loader:1443:12)";
+        for (lines, why) in [
+            (
+                vec![
+                    "node:internal/modules/package_json_reader:301",
+                    "  throw new ERR_MODULE_NOT_FOUND(packageName, fileURLToPath(base), null);",
+                    "        ^",
+                    "",
+                    "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nopkg' imported from C:\\w\\a.mjs",
+                    inside,
+                    "    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33) {",
+                    "  code: 'ERR_MODULE_NOT_FOUND'",
+                    "}",
+                ],
+                "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nopkg' imported from C:\\w\\a.mjs",
+            ),
+            (
+                vec![
+                    "Error: Cannot find module './missing'",
+                    "Require stack:",
+                    "- C:\\w\\a.js",
+                    inside,
+                    inside,
+                    "    at Object.<anonymous> (C:\\w\\a.js:4:1)",
+                    "    at Module._compile (node:internal/modules/cjs/loader:1929:14) {",
+                ],
+                "Error: Cannot find module './missing' (a.js:4)",
+            ),
+            (
+                vec![
+                    "C:\\w\\a.js:7",
+                    "const x = ;",
+                    "          ^",
+                    "",
+                    "SyntaxError: Unexpected token ';'",
+                    inside,
+                ],
+                "SyntaxError: Unexpected token ';' (a.js:7)",
+            ),
+            (
+                vec![
+                    "TypeError: x is not a function",
+                    "    at C:\\w\\node_modules\\lib\\i.js:2:3",
+                    "    at async file:///C:/w/a.mjs:9:1",
+                ],
+                "TypeError: x is not a function (a.mjs:9)",
+            ),
+        ] {
+            let run = failed(&[&lines[..], &["", "Node.js v24.20.0"]].concat(), 1);
+            assert_eq!(
+                run.diagnose().0,
+                format!("Node stopped with an error: {why}")
+            );
+            assert!(!run.key_lines().is_empty());
+        }
+        // The same first line in a Java trace is not Node's.
+        let java = failed(&["Error: boom", "    at app.Main.run(Main.java:12)"], 1);
+        assert!(!java.diagnose().0.contains("Node"));
+    }
+
+    #[test]
+    fn a_failing_command_in_powershell_is_named() {
+        let seven = failed(
+            &[
+                "\x1b[31;1mGet-Item: \x1b[0mC:\\w\\run.ps1:2\x1b[0m",
+                "\x1b[36;1mLine |\x1b[0m",
+                "\x1b[36;1m   2 | \x1b[0m \x1b[36;1mGet-Item C:\\nofile\\x\x1b[0m",
+                "\x1b[36;1m     | \x1b[31;1m ~~~~~~~~~~~~~~~~~~~~\x1b[0m",
+                "\x1b[36;1m     | \x1b[31;1mCannot find path 'C:\\nofile\\x' because it does not exist.\x1b[0m",
+            ],
+            1,
+        );
+        assert_eq!(
+            seven.diagnose().0,
+            "PowerShell stopped with an error: Cannot find path 'C:\\nofile\\x' because it does not exist. (run.ps1:2)"
+        );
+        // Windows PowerShell breaks a long message, and leaves the space at the break.
+        let five = failed(
+            &[
+                "something before it",
+                "nosuch : The term 'nosuch' is not recognized as the name of a ",
+                "cmdlet. Check the spelling of the name.",
+                "At C:\\w\\run.ps1:1 char:1",
+                "+ nosuch",
+                "    + FullyQualifiedErrorId : CommandNotFoundException",
+            ],
+            1,
+        );
+        assert_eq!(
+            five.diagnose().0,
+            "PowerShell stopped with an error: nosuch : The term 'nosuch' is not recognized as the name of a cmdlet. Check the spelling of the name. (run.ps1:1)"
+        );
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_named() {
+        let cmd = failed(
+            &[
+                "'tsc' is not recognized as an internal or external command,",
+                "operable program or batch file.",
+            ],
+            1,
+        );
+        assert_eq!(cmd.diagnose().0, "A program was not found: tsc");
+        let bash = failed(&["bash: line 1: tsc: command not found"], 127).diagnose();
+        assert_eq!(bash.0, "A shell command stopped: tsc: command not found");
+        assert!(bash.1.contains("PATH"), "{}", bash.1);
+        let script = failed(&["/c/my work/go.sh: line 3: tsc: command not found"], 127).diagnose();
+        assert_eq!(
+            script.0,
+            "A shell script stopped: tsc: command not found (go.sh:3)"
+        );
+    }
+
+    #[test]
+    fn tests_of_the_same_name_or_beginning_are_each_counted() {
+        let run = failed(
+            &[
+                "FAIL: test_add_two (test_u.A.test_add_two)",
+                "FAIL: test_add (test_u.A.test_add)",
+                "FAIL: test_add (test_u.A.test_add) (i=2)",
+                "FAIL: test_add (test_u.B.test_add)",
+                "Ran 9 tests in 0.001s",
+                "FAILED (failures=4, skipped=2)",
+            ],
+            1,
+        );
+        assert_eq!(
+            run.failed_tests,
+            ["test_add_two", "test_add", "test_add (B)"]
+        );
+    }
+
+    #[test]
+    fn a_finished_run_shows_its_runners_own_totals() {
+        for (lines, ran, bad) in [
+            (vec!["Ran 9 tests in 0.1s", "OK (skipped=2)"], 7, 0),
+            (
+                vec!["Ran 9 tests in 0.1s", "FAILED (failures=1, errors=2)"],
+                9,
+                3,
+            ),
+            (
+                vec!["..s.F [100%]", "1 failed, 3 passed, 1 skipped in 0.10s"],
+                4,
+                1,
+            ),
+            (vec!["# tests 5", "# pass 3", "# fail 2"], 5, 2),
+            (
+                vec!["Tests:       1 failed, 2 skipped, 4 passed, 7 total"],
+                5,
+                1,
+            ),
+            (vec!["      Tests  1 failed | 4 passed (5)"], 5, 1),
+            (
+                vec![
+                    "test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out",
+                    "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out",
+                ],
+                7,
+                1,
+            ),
+        ] {
+            let run = fed(&[&lines[..], &["[check] exit 1"]].concat());
+            let said = run.snapshot(&History::default(), 1_797_000_002.0);
+            assert_eq!(said["tests"]["done"], ran, "{lines:?}");
+            assert_eq!(said["tests"]["failed"], bad, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_broken_setup_and_a_file_that_does_not_load_are_named() {
+        let setup = fed(&[
+            "E       RuntimeError: no db",
+            "ERROR t/test_fix.py::test_a - RuntimeError: no db",
+            "1 error in 0.08s",
+            "[check] exit 1",
+        ]);
+        assert_eq!(
+            setup.diagnose().0,
+            "1 test(s) failed. First: t/test_fix.py::test_a"
+        );
+        let load = fed(&[
+            "E     File \"C:\\w\\t\\test_syn.py\", line 1",
+            "E   SyntaxError: invalid syntax",
+            "ERROR t/test_syn.py",
+            "!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!",
+            "1 error in 0.18s",
+            "[check] exit 2",
+        ]);
+        assert_eq!(
+            load.diagnose().0,
+            "A test file could not be loaded: t/test_syn.py (SyntaxError: invalid syntax)"
+        );
+        assert_eq!(
+            load.snapshot(&History::default(), 1_797_000_002.0)["tests"]["failed"],
+            0
+        );
+        let module = fed(&[
+            "E   ModuleNotFoundError: No module named 'left_pad'",
+            "ERROR t/test_imp.py",
+            "1 error in 0.18s",
+            "[check] exit 2",
+        ]);
+        assert_eq!(
+            module.diagnose().0,
+            "Python is missing the module left_pad."
+        );
     }
 
     #[test]
@@ -1567,6 +1964,16 @@ pub struct Run {
     lint: Option<&'static str>,
     /// A cargo test whose line is still open: with one test at a time, the one that is running.
     test_open: Option<String>,
+    /// A script's own error, followed on each stream (output, errors) by itself.
+    crash: [Tracker; 2],
+    /// What the test runners said at their end.
+    tally: Tally,
+    /// pytest's "ERROR ..." lines, until its closing line says that they are pytest's: any program can print such a line.
+    pytest_errors: Vec<String>,
+    /// The first pytest file that could not be loaded, and why when that is known.
+    not_loaded: Option<(String, String)>,
+    /// unittest's full names of the tests that failed: two classes may have a test of the same name.
+    unit_failed: Vec<String>,
     /// What the command ended with, from its receipt.
     exit_code: Option<i64>,
     /// A Node test's "test at file:line" line, kept until the name that follows it.
@@ -1691,6 +2098,11 @@ impl Run {
             first_error: None,
             lint: None,
             test_open: None,
+            crash: Default::default(),
+            tally: Tally::default(),
+            pytest_errors: vec![],
+            not_loaded: None,
+            unit_failed: vec![],
             exit_code: None,
             node_at: None,
             node_failing: false,
@@ -1795,6 +2207,11 @@ impl Run {
             Some(entry) => entry.1 = value,
             None => self.times.push((name.to_string(), value)),
         }
+    }
+
+    /// How much of the log has been read.
+    pub fn position(&self) -> u64 {
+        self.out.offset + self.err.offset
     }
 
     pub fn read(&mut self, h: &History, now: f64) -> bool {
@@ -2085,6 +2502,7 @@ impl Run {
         // Another tool's words in a build with steps may be a test printing them on purpose.
         let wrapper_line = line.starts_with("[check] ");
         if !wrapper_line {
+            self.crash[usize::from(is_error)].feed(line);
             let possible = re!(FAILURE).is_match(line) && self.merely_possible(line);
             self.possible_open |= possible;
             self.saw_failure |= (re!(FAILURE).is_match(line) && !possible)
@@ -2191,6 +2609,7 @@ impl Run {
                 self.unit_ran = None; // FAILED (...) is a failure by its own words
             }
         }
+        self.tally.feed(trimmed, re!(SUMMARY).is_match(trimmed));
         if let Some(text) = summary {
             // A failed result is remembered for good, whatever is later pushed out of the list.
             if re!(r"\b[1-9]\d* (failed|errors?)\b|FAILED").is_match(&text) {
@@ -2212,6 +2631,15 @@ impl Run {
             && self.failed_tests.len() < 500
         {
             self.failed_tests.push(skip(line, 7).to_string());
+        }
+        // pytest's closing list: a test whose setup broke, or a file that could not be loaded at all.
+        if re!(r"^ERROR \S+\.py(?:::.+| - .+)?$").is_match(line) && self.pytest_errors.len() < 500 {
+            self.pytest_errors.push(skip(line, 6).to_string());
+        } else if re!(SUMMARY).is_match(trimmed) {
+            let listed = std::mem::take(&mut self.pytest_errors);
+            if re!(r"\b[1-9]\d* errors?\b").is_match(trimmed) {
+                self.pytest_listed(listed);
+            }
         }
         // cargo test names a failure twice: "test a::b ... FAILED" and, after, "---- a::b stdout ----".
         // A documentation test's name has spaces: "src/lib.rs - add (line 2)".
@@ -2281,8 +2709,22 @@ impl Run {
             }
         }
         // Python unittest ("FAIL: test_x (module.Class.test_x)") and Node's runner ("test at f.mjs:9:1" then "✖ name (12ms)").
-        let other_name = if let Some(c) = re!(r"^(?:FAIL|ERROR): (\w+) \(").captures(line) {
-            Some(c[1].to_string())
+        let other_name = if let Some(c) = re!(r"^(?:FAIL|ERROR): (\w+) \(([^)]*)\)").captures(line)
+        {
+            // The same test again is another of its subtests; the same name in another class is another test.
+            let id = format!("{} {}", &c[1], &c[2]);
+            if self.unit_failed.contains(&id) || self.unit_failed.len() >= 500 {
+                None
+            } else {
+                self.unit_failed.push(id);
+                let class = c[2].trim_end_matches(&format!(".{}", &c[1]));
+                let class = class.rsplit('.').next().unwrap_or(class);
+                Some(if self.failed_tests.iter().any(|t| *t == c[1]) {
+                    format!("{} ({class})", &c[1])
+                } else {
+                    c[1].to_string()
+                })
+            }
         } else if let Some(c) = re!(r"^test at (.+?):(\d+):\d+$").captures(trimmed) {
             self.node_at = Some(format!(
                 "{}:{}",
@@ -2305,9 +2747,7 @@ impl Run {
             None
         };
         if let Some(name) = other_name {
-            if self.failed_tests.len() < 500
-                && !self.failed_tests.iter().any(|t| t.starts_with(&name))
-            {
+            if self.failed_tests.len() < 500 && !self.failed_tests.contains(&name) {
                 self.failed_tests.push(name);
             }
         }
@@ -2399,16 +2839,16 @@ impl Run {
                 if self.context.is_empty() {
                     self.context = self.recent[stream].iter().cloned().collect();
                 }
-                self.context.push(kept.clone());
+                self.keep_line(&kept);
                 self.after = 8;
                 self.after_stream = is_error;
             } else if is_error == self.after_stream {
-                self.context.push(kept.clone());
+                self.keep_line(&kept);
                 self.after -= 1;
             }
             self.report(line, now);
         } else if self.after > 0 && is_error == self.after_stream {
-            self.context.push(kept.clone());
+            self.keep_line(&kept);
             self.after -= 1;
         }
         self.recent[stream].push_back(kept);
@@ -2432,6 +2872,13 @@ impl Run {
         }
     }
 
+    /// Every report looks through these lines, so thousands of error lines must not all be kept.
+    fn keep_line(&mut self, line: &str) {
+        if self.context.len() < CONTEXT {
+            self.context.push(line.to_string());
+        }
+    }
+
     fn report(&mut self, line: &str, now: f64) {
         if powershell_error(line) {
             self.finish(State::Stopped, now);
@@ -2439,6 +2886,9 @@ impl Run {
             let lines = self.key_lines();
             self.problem("stopped", "error", &why, &next, lines);
             return;
+        }
+        if self.pending.len() >= PENDING {
+            return; // it would be dropped: do not work it out
         }
         if re!(r"^error(\[E\d+\])?:").is_match(line) {
             let (why, next) = self.diagnose();
@@ -2515,7 +2965,7 @@ impl Run {
             self.current_stage()
         };
         lines.truncate(15);
-        if self.pending.len() < 200 {
+        if self.pending.len() < PENDING {
             self.pending.push(Problem {
                 category: category.into(),
                 severity: severity.into(),
@@ -2549,6 +2999,33 @@ impl Run {
         }
     }
 
+    /// The "ERROR ..." lines of a pytest run that counted errors: tests that broke before they began, and files that
+    /// could not be loaded.
+    fn pytest_listed(&mut self, listed: Vec<String>) {
+        let (tests, files): (Vec<_>, Vec<_>) =
+            listed.into_iter().partition(|l| l.contains(".py::"));
+        let room = 500usize.saturating_sub(self.failed_tests.len());
+        self.failed_tests.extend(tests.into_iter().take(room));
+        if self.not_loaded.is_some() {
+            return;
+        }
+        let Some(first) = files.first() else { return };
+        let (file, said) = first.split_once(" - ").unwrap_or((first, ""));
+        let mut said = said.to_string();
+        // Without one there, the reason is on the "E" lines above; with more files those may be another file's.
+        if said.is_empty() && files.len() == 1 {
+            said = self
+                .asserts
+                .iter()
+                .rev()
+                .map(|l| l.trim_start_matches('E').trim())
+                .find(|l| re!(r"^[\w.]*(?:Error|Exception|Warning|Exit)\b").is_match(l))
+                .unwrap_or_default()
+                .to_string();
+        }
+        self.not_loaded = Some((file.to_string(), said));
+    }
+
     /// How many tests a result line accounts for, passed or not, skipped or left out.
     fn accounted(&self, summary: &str) -> usize {
         re!(r"(\d+) (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
@@ -2567,6 +3044,25 @@ impl Run {
                 .any(|s| re!(r"\b[1-9]\d* (failed|errors?)\b|FAILED").is_match(s))
     }
 
+    /// The script error the run ended on; what it wrote to its error stream comes first.
+    fn crash(&self) -> Option<&Crash> {
+        let near = || self.crash.iter().rev().filter_map(Tracker::near);
+        // How far apart lines of two streams are is not known, so a shell's remark gives way to a compiler's error
+        // wherever that is.
+        near()
+            .find(|c| !c.weak)
+            .or_else(|| near().find(|_| self.placed_error().is_none()))
+    }
+
+    /// A compiler's or build tool's own error.  "MSB3073" only repeats that a command failed.
+    fn placed_error(&self) -> Option<&String> {
+        self.errors.iter().find(|e| {
+            re!(r"^error TS\d+|: (?:fatal )?error (?:TS|CS|C|LNK|MSB)\d+|: error: |^CMake Error")
+                .is_match(e)
+                && !e.contains("error MSB3073")
+        })
+    }
+
     pub fn key_lines(&self) -> Vec<String> {
         let table = re!(r"^Where the time went|^  [A-Za-z][\w ]+\s+(\d\d:)?\d\d:\d\d\s*$");
         let kept: Vec<&String> = self.context.iter().filter(|x| !table.is_match(x)).collect();
@@ -2581,6 +3077,21 @@ impl Run {
             .map(|t| format!("FAILED {t}"))
             .collect();
         all.extend(self.asserts.iter().take(6).cloned());
+        // The end of a long trace, where the error itself is, is further down than the lines kept with its start.
+        if all.is_empty() {
+            if let Some(found) = self.crash() {
+                // Only when the reason given is that error: the lines must belong to it.
+                let missing = !found.lines.iter().all(|l| self.context.contains(l));
+                let module = found.why.contains("No module named");
+                if missing && (module || self.diagnose().0 == found.why) {
+                    return found
+                        .lines
+                        .iter()
+                        .map(|x| cut(x, 220).to_string())
+                        .collect();
+                }
+            }
+        }
         all.extend(kept.into_iter().skip(first.saturating_sub(2)).cloned());
         all.iter()
             .take(15)
@@ -2788,7 +3299,7 @@ impl Run {
             );
         }
         if tests_bad || tests_failed_only {
-            let count = self.failed_tests.len().max(self.bad);
+            let count = self.failed_tests.len().max(self.bad).max(self.tally.failed);
             let mut reason = if count > 0 {
                 format!("{count} test(s) failed.")
             } else {
@@ -2805,10 +3316,25 @@ impl Run {
                 "Run cargo fmt, then run the check again.".into(),
             );
         }
-        if let Some(module) = group(re!(r"No module named '([^']+)'"), 1) {
+        let crash = self.crash();
+        let module = re!(r"No module named '([^']+)'");
+        if let Some(module) = group(module, 1).or_else(|| {
+            let found = module.captures(&crash?.why)?;
+            Some(found[1].to_string())
+        }) {
             return (
                 format!("Python is missing the module {module}."),
                 "Install it in the environment that runs this command.".into(),
+            );
+        }
+        if let Some((file, said)) = &self.not_loaded {
+            let said = match said.as_str() {
+                "" => String::new(),
+                said => format!(" ({})", cut(said, 160)),
+            };
+            return (
+                format!("A test file could not be loaded: {file}{said}"),
+                "Fix that file; none of its tests ran.".into(),
             );
         }
         if has("PyInstaller failed") {
@@ -2827,9 +3353,8 @@ impl Run {
                 "Restart Spine once (the service tool's restart, or Quit it and open it again), then run it again.".into(),
             );
         }
-        // A script's crash is often the last thing it printed, with no error word before it: look there too.
-        if let Some(found) = script_crash(&everything).or_else(|| script_crash(&recent)) {
-            return (found, "Fix the line named and run it again.".into());
+        if let Some(found) = crash {
+            return (found.why.clone(), found.next.into());
         }
         if let Some((said, at)) = panic() {
             return (
@@ -2854,6 +3379,11 @@ impl Run {
                 },
                 "Fix that and run it again.".into(),
             );
+        }
+        // Much was printed after it, so it is only the best guess left.
+        let mut any = self.crash.iter().rev().filter_map(Tracker::any);
+        if let Some(found) = any.find(|c| !c.weak) {
+            return (found.why.clone(), found.next.into());
         }
         pair(
             "A step stopped with an error; the lines below show it.",
@@ -3049,6 +3579,15 @@ impl Run {
         (self.bad + self.partial_bad).max(self.failed_tests.len())
     }
 
+    /// Tests run and failed. A finished run has its runner's own totals; until then only what went by can be counted.
+    pub fn counts(&self) -> (usize, usize) {
+        let seen = (self.done + self.partial_done, self.tests_failed());
+        if self.state != State::Running && self.tally.ran > 0 {
+            return (self.tally.ran, seen.1.max(self.tally.failed));
+        }
+        seen
+    }
+
     pub fn snapshot(&self, h: &History, now: f64) -> Value {
         let end = self.ended.unwrap_or(now);
         let o = self.outlook(h, now);
@@ -3080,11 +3619,12 @@ impl Run {
         } else {
             broke
         };
+        let tests = self.counts();
         let mut data = json!({
             "last_line": self.last_line, "prev_line": self.prev_line, "counter": self.counter(),
             "id": self.id, "state": self.state.name(), "kind": self.kind, "log": self.path.to_string_lossy(),
             "started": self.created, "elapsed": round(elapsed),
-            "step": step, "tests": {"done": self.done + self.partial_done, "failed": self.tests_failed()},
+            "step": step, "tests": {"done": tests.0, "failed": tests.1},
             "steps": steps, "quiet_for": round(now - self.last_output),
         });
         if let (Some(project), Some(map)) = (&self.project, data.as_object_mut()) {

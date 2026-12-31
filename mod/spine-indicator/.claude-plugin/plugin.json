@@ -1,6 +1,6 @@
 {
   "name": "spine-indicator",
-  "version": "0.6.1",
+  "version": "0.9.5",
   "author": { "name": "Red CodeK" },
   "description": "A line above the prompt with the live state of the Spine build monitor; click to open it.",
   "types": "./types/index.d.ts"
