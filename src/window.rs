@@ -5,7 +5,7 @@
 
 use crate::control;
 use monitor_core::gdi::{self, Canvas, HANDLE};
-use monitor_core::text::span;
+use monitor_core::text::{span, url_value};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -123,13 +123,13 @@ fn ask_with(port: u16, method: &str, path: &str, token: &str) -> Option<String> 
 }
 
 fn view_of(port: u16, chosen: &str) -> Option<Value> {
-    let path = format!("/view?run={}", chosen.replace(' ', "%20"));
+    let path = format!("/view?run={}", url_value(chosen));
     ask(port, "GET", &path).and_then(|b| serde_json::from_str(&b).ok())
 }
 
 /// What one task's window shows.
 fn task_of(port: u16, key: &str, place: i32) -> Option<Value> {
-    let path = format!("/task?key={}&place={place}", key.replace(' ', "%20"));
+    let path = format!("/task?key={}&place={place}", url_value(key));
     ask(port, "GET", &path).and_then(|b| serde_json::from_str(&b).ok())
 }
 
@@ -189,7 +189,7 @@ fn poll(data: PathBuf, task: Option<(String, i32)>) {
                             let _ = ask(
                                 port(&data),
                                 "POST",
-                                &format!("/task/done?key={}", key.replace(' ', "%20")),
+                                &format!("/task/done?key={}", url_value(key)),
                             );
                             s.close = true;
                         }
@@ -1862,10 +1862,7 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             Control::ThemeAuto => switch_theme(s, "auto"),
             Control::Row(row) => {
                 // A task whose window was closed comes back: the same request Claude's window tool makes.
-                let key = s.view["tasks"][row]["key"]
-                    .as_str()
-                    .unwrap_or("")
-                    .replace(' ', "%20");
+                let key = url_value(s.view["tasks"][row]["key"].as_str().unwrap_or(""));
                 let token =
                     std::fs::read_to_string(control::token_file(&s.data)).unwrap_or_default();
                 let done = !key.is_empty()
@@ -1894,10 +1891,7 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
                     s.said = "This task has no log yet".into();
                 }
                 "Open log" => {
-                    let id = s.view["run"]["id"]
-                        .as_str()
-                        .unwrap_or("")
-                        .replace(' ', "%20");
+                    let id = url_value(s.view["run"]["id"].as_str().unwrap_or(""));
                     let opened = ask(port, "POST", &format!("/open/log?run={id}"))
                         .is_some_and(|b| b.contains("true"));
                     s.said = if opened {

@@ -17,6 +17,31 @@ LIMIT = 96                                              # measures kept for one 
 CHUNK = 8_000_000                                       # bytes read from each stream
 
 
+# What must never be shown or saved, by the same rules as `hide_secrets` in src/text.rs (test_spine.py compares them).
+_WORDS = r"token|key|password|passwd|pwd|secret"
+_CLEAR = r"token|password|passwd|secret|api[_-]?key"     # "key:" alone is too common a word
+_QUOTED = r"""\\"(?:[^"\\\n]|\\[^"\n])*(?:\\"|\\?$)|"(?:[^"\\\n]|\\[^\n])*(?:"|\\?$)|'[^'\n]*(?:'|$)"""
+_HIDE = [(re.compile(pattern, re.I | re.M), shown) for pattern, shown in (
+    (r"\b(?:gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{10,}|"
+     r"eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)", "<secret>"),
+    (r"\bbearer\s+[\w.~+/=-]{12,}", "Bearer <secret>"),
+    (r"\b(authorization:\s*basic\s+)[\w+/=-]{6,}", r"\1<secret>"),
+    (r"""([a-z0-9+.-]://)[^\s"'/@:]*:[^\s"'/]*@""", r"\1<secret>@"),
+    (r"""\b(https?://)[^\s"'/@:<]+@""", r"\1<secret>@"),
+    (rf"((?:{_WORDS})[\w-]*)([ \t]*=[ \t]*)(?:{_QUOTED})", r"\1\2<secret>"),
+    (rf"""((?:{_WORDS})[\w-]*)=[^\s"',;]+""", r"\1=<secret>"),
+    (r"""(^|\s)(--[\w-]*(?:token|password|passwd|secret|api-?key))[ \t]+(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)|[^\s"'-]\S*)""",
+     r"\1\2 <secret>"),
+    (rf"""((?:{_CLEAR})[\w-]*)(\\?["']?\s*:\s*)(?:{_QUOTED}|[^\s"',;]+)""", r"\1\2<secret>"),
+)]
+
+
+def hide_secrets(text: str) -> str:
+    for pattern, shown in _HIDE:
+        text = pattern.sub(shown, text)
+    return text
+
+
 def opaque(*parts: str) -> str:
     return hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()[:16]
 

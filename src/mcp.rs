@@ -77,6 +77,30 @@ fn scrub(text: &str, hidden: &[String]) -> String {
     monitor_core::text::clean_names(&out)
 }
 
+/// Adds a line to a list that may have been made by hand: on a line of its own, and in the encoding the file has
+/// (Windows PowerShell's `>` writes UTF-16; UTF-8 added to that would spoil both).
+fn add_line(list: &Path, line: &str) -> bool {
+    let bytes = std::fs::read(list).unwrap_or_default();
+    let wide: Option<fn(u16) -> [u8; 2]> = match bytes.get(..2) {
+        Some([0xFF, 0xFE]) => Some(u16::to_le_bytes),
+        Some([0xFE, 0xFF]) => Some(u16::to_be_bytes),
+        _ => None,
+    };
+    let encode = |text: &str| match wide {
+        Some(pair) => text.encode_utf16().flat_map(pair).collect(),
+        None => text.as_bytes().to_vec(),
+    };
+    let mark = if wide.is_some() { 2 } else { 0 };
+    let open_line = bytes.len() > mark && !bytes.ends_with(&encode("\n"));
+    let lead = if open_line { "\n" } else { "" };
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(list)
+        .and_then(|mut f| f.write_all(&encode(&format!("{lead}{line}\n"))))
+        .is_ok()
+}
+
 /// What goes with the command only the user may run.
 fn allow_hint(command: &str) -> String {
     format!("Only the user can allow this, once. Give them this exact command to run in PowerShell, and do not run it yourself: {command}")
@@ -741,6 +765,8 @@ impl Mcp {
                         .entry(signature(why))
                         .or_insert_with(|| json!({"reason": cut(why, 300), "times": 1}));
                     entry["fix"] = json!(cut(note, 500));
+                    // check.py forgets the oldest first, and goes by this: the file itself is sorted by name here.
+                    entry["at"] = json!(monitor_core::text::now().round() as u64);
                     self.save_fixes(&known)
                 });
                 json!({"saved": saved})
@@ -770,15 +796,7 @@ impl Mcp {
     }
 
     fn watched(&self) -> Vec<String> {
-        read_text(&self.data.join("watch.txt"))
-            .map(|t| {
-                t.lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
+        monitor_core::history::read_list(&self.data.join("watch.txt"))
     }
 
     /// The newest slowness report, or one run's.  Only its fixed fields are passed on: numbers, set words and ids.
@@ -848,9 +866,16 @@ impl Mcp {
             let _ = std::fs::create_dir_all(&self.data);
             // A list edited by hand may not end with a new line: the path would stick to the last one.
             let list = self.data.join("watch.txt");
-            let open_line = read_text(&list).is_some_and(|t| !t.is_empty() && !t.ends_with('\n'));
-            let lead = if open_line { "\n" } else { "" };
-            if !monitor_core::incidents::try_append(&list, &format!("{lead}{full}\n")) {
+            let mut added = add_line(&list, &full);
+            if added && !self.watched().contains(&full) {
+                // Two encodings in one file (Spine 0.9.5 and older added UTF-8 to a UTF-16 list) can make a new line
+                // unreadable: the list is written anew with what can be read, and the old one kept beside it.
+                let mut lines = self.watched();
+                lines.push(full.clone());
+                added = std::fs::copy(&list, self.data.join("watch-damaged.txt")).is_ok()
+                    && std::fs::write(&list, lines.join("\n") + "\n").is_ok();
+            }
+            if !added {
                 return json!({"watching": false, "why": "Spine could not write its list of watched files."});
             }
         }
@@ -1210,6 +1235,43 @@ mod tests {
             list.lines().collect::<Vec<_>>(),
             ["C:\\one\\lpt1.log", "C:\\two\\app.log"]
         );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// `"C:\one\a.log" > watch.txt` in Windows PowerShell makes a UTF-16 file; the whole list used to be ignored.
+    #[test]
+    fn a_watch_list_made_by_powershell_is_read_and_added_to() {
+        let data = std::env::temp_dir().join(format!("spine-wide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(std::fs::create_dir_all(&data).is_ok());
+        let made: Vec<u8> = "\u{feff}C:\\one\\caf\u{e9}.log\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(std::fs::write(data.join("watch.txt"), made).is_ok());
+        let mcp = Mcp { data: data.clone() };
+        assert_eq!(mcp.watched(), ["C:\\one\\caf\u{e9}.log"]);
+        assert_eq!(mcp.watch_log("C:\\two\\app.log")["watching"], true);
+        assert_eq!(
+            mcp.watched(),
+            ["C:\\one\\caf\u{e9}.log", "C:\\two\\app.log"]
+        );
+        // As 0.9.5 left it: an odd number of UTF-8 bytes after UTF-16, so whatever follows is out of step.
+        let mut mixed: Vec<u8> = "\u{feff}C:\\one.log\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        mixed.extend(b"C:\\b.log\n");
+        assert_eq!(mixed.len() % 2, 1);
+        assert!(std::fs::write(data.join("watch.txt"), &mixed).is_ok());
+        assert_eq!(mcp.watch_log("C:\\three.log")["watching"], true);
+        for path in ["C:\\one.log", "C:\\three.log"] {
+            assert!(mcp.watched().iter().any(|l| l == path), "{path} is lost");
+        }
+        assert!(std::fs::read(data.join("watch-damaged.txt")).is_ok_and(|b| b.starts_with(&mixed)));
+        // One line in an old Windows encoding does not lose the others.
+        assert!(std::fs::write(data.join("watch.txt"), b"C:\\caf\xe9.log\nC:\\b.log\n").is_ok());
+        assert_eq!(mcp.watched().last().map(String::as_str), Some("C:\\b.log"));
         let _ = std::fs::remove_dir_all(&data);
     }
 

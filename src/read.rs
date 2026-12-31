@@ -6,7 +6,7 @@
 
 use monitor_core::history::History;
 use monitor_core::run::{Run, State};
-use monitor_core::text::now;
+use monitor_core::text::{hide_secrets_in, now};
 use std::path::PathBuf;
 
 fn main() {
@@ -30,6 +30,7 @@ fn main() {
         run.read(&history, now());
         spare -= i32::from(run.position() <= was);
     }
-    println!("{}", run.view(&history, now()));
+    // check.py prints from this when no monitor is up: the same rule as every other answer.
+    println!("{}", hide_secrets_in(run.view(&history, now())));
     std::process::exit(i32::from(run.state == State::Running));
 }

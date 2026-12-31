@@ -59,9 +59,9 @@ fn names() -> &'static Names {
     })
 }
 
-/// Hide the Windows user name and profile folder in anything shown or saved.
+/// Hide the Windows user name, the profile folder, and any key or password, in anything shown or saved.
 pub fn clean_names(text: &str) -> String {
-    let mut out = text.to_string();
+    let mut out = hide_secrets(text);
     for p in &names().paths {
         out = p.replace_all(&out, "%USERPROFILE%").into_owned();
     }
@@ -89,16 +89,30 @@ pub fn clean_names(text: &str) -> String {
 /// Keys, tokens and passwords a build printed, as `<secret>`.  Everything Spine shows or saves goes through this:
 /// the local page and its answers can be read by any program on this PC, and by another Windows user's.
 pub fn hide_secrets(text: &str) -> String {
+    // No rule describes what stands before the word it looks for: that text stays as it is, and in Python, which tries
+    // every place anew, looking back over it took minutes on one long line of squeezed JavaScript.
     let found = re!(
         r"(?i)\b(?:gh[pousr]_\w{20,}|github_pat_\w{20,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)"
     );
     let out = found.replace_all(text, "<secret>");
     let out = re!(r"(?i)\bbearer\s+[\w.~+/=-]{12,}").replace_all(&out, "Bearer <secret>");
-    // NAME=value for any name that holds one of these words (API_KEY, DB_PASSWORD, access_token, client_secret...).
-    let out = re!(r#"(?i)\b([\w.-]*(?:token|key|password|passwd|pwd|secret)[\w-]*)=[^\s"',;]+"#)
+    let out = re!(r"(?i)\b(authorization:\s*basic\s+)[\w+/=-]{6,}").replace_all(&out, "$1<secret>");
+    // What stands before the "@" of a web address: scheme://name:word@host.  A name alone can be a token on the web,
+    // but not elsewhere ("ssh://git@host").
+    let out = re!(r#"(?i)([a-z0-9+.-]://)[^\s"'/@:]*:[^\s"'/]*@"#).replace_all(&out, "$1<secret>@");
+    let out = re!(r#"(?i)\b(https?://)[^\s"'/@:<]+@"#).replace_all(&out, "$1<secret>@");
+    // A name with one of these words in it, "=", and a value in quotes: "...", '...' or \"...\".  A line that was cut
+    // off has no closing quote, and is then hidden to its end.
+    let out = re!(r#"(?im)((?:token|key|password|passwd|pwd|secret)[\w-]*)([ \t]*=[ \t]*)(?:\\"(?:[^"\\\n]|\\[^"\n])*(?:\\"|\\?$)|"(?:[^"\\\n]|\\[^\n])*(?:"|\\?$)|'[^'\n]*(?:'|$))"#)
+        .replace_all(&out, "$1$2<secret>");
+    // The same without quotes (API_KEY, DB_PASSWORD, access_token, client_secret...).
+    let out = re!(r#"(?i)((?:token|key|password|passwd|pwd|secret)[\w-]*)=[^\s"',;]+"#)
         .replace_all(&out, "$1=<secret>");
-    // `password: value` and `"password": "value"`; "key:" alone is too common a word to hide.
-    re!(r#"(?i)\b([\w.-]*(?:token|password|passwd|secret|api[_-]?key)[\w-]*)("?\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s"',;]+)"#)
+    // As an option of a command, with the value after a space.
+    let out = re!(r#"(?im)(^|\s)(--[\w-]*(?:token|password|passwd|secret|api-?key))[ \t]+(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)|[^\s"'-]\S*)"#)
+        .replace_all(&out, "$1$2 <secret>");
+    // With a colon, as in JSON and YAML; "key:" alone is too common a word to hide.
+    re!(r#"(?im)((?:token|password|passwd|secret|api[_-]?key)[\w-]*)(\\?["']?\s*:\s*)(?:\\"(?:[^"\\\n]|\\[^"\n])*(?:\\"|\\?$)|"(?:[^"\\\n]|\\[^\n])*(?:"|\\?$)|'[^'\n]*(?:'|$)|[^\s"',;]+)"#)
         .replace_all(&out, "$1$2<secret>")
         .into_owned()
 }
@@ -115,6 +129,19 @@ pub fn hide_secrets_in(value: Value) -> Value {
         ),
         other => other,
     }
+}
+
+/// A value for the query of a web address: everything but plain letters, digits and `-_.~` percent-encoded.
+pub fn url_value(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 pub fn clean(value: Value) -> Value {
@@ -221,6 +248,118 @@ mod tests {
         ] {
             assert_eq!(hide_secrets(plain), plain);
         }
+    }
+
+    /// The values are made while the test runs, so none is written down anywhere.
+    #[test]
+    fn values_in_quotes_and_in_web_addresses_are_hidden() {
+        let word = format!("made{}up", std::process::id());
+        let spaced = format!("{word} and more {word}");
+        let set = |name: &str, between: &str, quote: &str, value: &str, end: &str| {
+            format!("{name}{between}{quote}{value}{end}")
+        };
+        let hidden = "<secret>";
+        let mut cases = vec![];
+        for name in ["PASSWORD", "DB_PASSWORD", "api_key", "client_secret"] {
+            for between in ["=", " = "] {
+                for quote in ["\"", "'", "\\\""] {
+                    cases.push((
+                        set(name, between, quote, &spaced, &format!("{quote} next")),
+                        format!("{name}{between}{hidden} next"),
+                    ));
+                }
+                // Cut off before its closing quote.
+                cases.push((
+                    set(name, between, "\"", &spaced, ""),
+                    format!("{name}{between}{hidden}"),
+                ));
+                // A quote inside the value.
+                let inside = format!("{word}\\\"{word}");
+                cases.push((
+                    set(name, between, "\"", &inside, "\" next"),
+                    format!("{name}{between}{hidden} next"),
+                ));
+            }
+        }
+        for quote in ["\"", "'", "\\\""] {
+            let name = format!("{{{quote}password{quote}");
+            cases.push((
+                set(&name, ": ", quote, &spaced, &format!("{quote}, 1")),
+                format!("{name}: {hidden}, 1"),
+            ));
+        }
+        for (before, after) in [
+            ("https://me:", "@example.com/a.git"),
+            ("https://", "@example.com/a.git"),
+            ("postgres://me:", "@db:5432/x"),
+            ("redis://:", "@db:6379"),
+        ] {
+            let shown = before.split("//").next().unwrap_or_default();
+            cases.push((
+                format!("clone {before}{word}{after} next"),
+                format!("clone {shown}//{hidden}{after} next"),
+            ));
+        }
+        // An "@" inside it.
+        cases.push((
+            format!("postgres://me:{word}@{word}@db/x"),
+            format!("postgres://{hidden}@db/x"),
+        ));
+        for option in ["--password", "--auth-token"] {
+            cases.push((
+                format!("login {option} {word} --in x"),
+                format!("login {option} {hidden} --in x"),
+            ));
+            cases.push((
+                format!("login {option} \"{spaced}\" --in x"),
+                format!("login {option} {hidden} --in x"),
+            ));
+        }
+        cases.push((
+            format!("Authorization: Basic {word}"),
+            format!("Authorization: Basic {hidden}"),
+        ));
+        for (line, shown) in &cases {
+            assert_eq!(&hide_secrets(line), shown);
+            assert_eq!(&hide_secrets(shown), shown, "hidden twice");
+        }
+        for plain in [
+            "ssh://git@example.com/a.git",
+            "http://localhost:8765/view?at=a@b.example",
+            "see https://example.com/a:b@c",
+            "expected `=`, found `key`",
+            "if key == \"row\" {",
+            "let token = next();",
+            "usage: tool --token --verbose",
+        ] {
+            assert_eq!(hide_secrets(plain), plain);
+        }
+    }
+
+    /// Notifications, saved summaries and the slow log are cleaned with this alone.
+    #[test]
+    fn cleaning_a_name_hides_a_secret_too() {
+        let word = format!("made{}up", std::process::id());
+        for line in [
+            format!("PASSWORD=\"{word} x\" failed"),
+            format!("cannot reach postgres://me:{word}@db/x"),
+        ] {
+            let shown = clean_names(&line);
+            assert!(!shown.contains(&word), "{shown}");
+            assert!(shown.contains("<secret>"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_name_with_a_percent_or_an_ampersand_survives_a_web_address() {
+        assert_eq!(
+            url_value("my%20build & \u{e9}"),
+            "my%2520build%20%26%20%C3%A9"
+        );
+        assert_eq!(
+            url_value("0131-120000-build_1.a~b"),
+            "0131-120000-build_1.a~b"
+        );
     }
 
     #[test]

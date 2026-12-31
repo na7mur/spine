@@ -456,6 +456,14 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+/// Windows keeps the widths of a font's letters for the whole program.  While one thread fills them in, another can be
+/// given "not known yet" as a width, so only one measures or draws words at a time.
+static WORDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn words_lock() -> std::sync::MutexGuard<'static, ()> {
+    WORDS.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
 /// One piece of text as drawn, for the layout check: where it starts and ends across, and the height of its line.
 #[derive(Clone, Debug)]
 pub struct Drawn {
@@ -611,6 +619,7 @@ impl Canvas {
         let units: Vec<u16> = words.encode_utf16().collect();
         let height = (size * self.k).round() as i32;
         let mut extent = [0i32; 2];
+        let _alone = words_lock();
         // SAFETY: live DC; the font is selected, measured and deleted here.
         unsafe {
             let font = CreateFontW(
@@ -821,6 +830,7 @@ impl Canvas {
         let units: Vec<u16> = words.encode_utf16().collect();
         let height = (size * self.k).round() as i32;
         let bgr = ((colour & 255) << 16) | (colour & 0xFF00) | (colour >> 16);
+        let _alone = words_lock();
         // SAFETY: live DC; the font is selected, used and deleted here.
         unsafe {
             let font = CreateFontW(
@@ -1383,6 +1393,47 @@ mod tests {
             (1620, 980)
         );
         assert_eq!(tile_position(0, Some((-300, -50)), size, screen), (0, 0));
+    }
+
+    /// Windows keeps the widths of a font's letters for the whole program, and while one thread fills them in another
+    /// can read a "not known yet" as a width: "slow" was once 8,212 pixels wide.
+    #[test]
+    fn words_measured_on_many_threads_at_once_have_their_real_width() {
+        let together = std::sync::Barrier::new(8);
+        let wrong: Vec<String> = std::thread::scope(|all| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    all.spawn(|| {
+                        let c = super::Canvas::recording(10, 10, 1.0);
+                        let mut wrong = vec![];
+                        // A size nobody used yet is a font whose letters are not known yet.
+                        for size in 20..420 {
+                            for face in [super::Face::Bold, super::Face::Mono] {
+                                let size = size as f32;
+                                together.wait();
+                                for words in ["main", "errors", "details", "slow"] {
+                                    c.text_in((0.0, 0.0), words, size, 0, face);
+                                }
+                                for d in c.texts() {
+                                    if d.x1 > d.size * d.words.len() as f32 {
+                                        wrong.push(format!("{} {} at {}", d.words, d.x1, d.size));
+                                    }
+                                }
+                                if let Some(log) = &c.log {
+                                    log.borrow_mut().clear();
+                                }
+                            }
+                        }
+                        wrong
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap_or_default())
+                .collect()
+        });
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]

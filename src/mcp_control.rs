@@ -68,7 +68,7 @@ const SPECS: [Spec; 7] = [
        ("window", "boolean", "Open a window for it on screen (default true).", &[]),
        ("request_id", "string", "Any text of yours, new for each deliberate start. Sending it again with the same request gives back the original run; with a different request it is refused.", &[])],
      &["folder"], false, false),
-    ("run_stop", "Force-ends a run Spine started, with everything it started (no chance to clean up, so a half-finished git or install step may leave a lock). Stopping one that already ended is fine.",
+    ("run_stop", "Stops a run Spine started, with everything it started: it is asked first and gets a few seconds to clean up, then it is ended by force (a half-finished git or install step may then leave a lock). Stopping one that already ended is fine.",
      &[("run", "string", "The run id from run_start.", &[])], &["run"], false, true),
     ("run_wait", "Waits in one call, no polling, for the first error, a stall or the end of a run, then returns a short summary. If woke is timeout, nothing new: call again.",
      &[("run", "string", "The run id from run_start.", &[]),
@@ -108,18 +108,7 @@ pub fn specs() -> Vec<Value> {
         .collect()
 }
 
-/// Percent-encoding for a query value.
-fn enc(text: &str) -> String {
-    text.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
+use monitor_core::text::url_value as enc;
 
 fn query(pairs: &[(&str, String)]) -> String {
     pairs
@@ -280,7 +269,8 @@ impl Mcp {
             }
             "run_stop" => {
                 let q = query(&[("run", text("run"))]);
-                match self.request("POST", &format!("/run/stop?{q}"), 15) {
+                // Asking politely takes up to nine seconds, and ending a big family of programs a few more.
+                match self.request("POST", &format!("/run/stop?{q}"), 40) {
                     Ok(said) if said["ok"] == true && said["result"] == "still_running" => {
                         let mut out = failed("could_not_stop");
                         out["run"] = said["run"].clone();

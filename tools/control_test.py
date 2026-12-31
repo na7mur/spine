@@ -296,6 +296,9 @@ def main():
     check(marker.exists(), "and it was asked first: it cleaned up before it ended")
     said, _ = c.call("run_wait", run=gentle_run, seconds=10)
     check(said["state"] == "cancelled", "a stopped run still reads as cancelled")
+    time.sleep(3)                                              # time for the monitor to read the run's last words
+    told = (DATA / "incidents.jsonl").read_text("utf-8")       # there: an earlier run failed for real
+    check(gentle_run not in told and bad in told, "a run stopped on request is not reported as a problem")
     cli("--disallow", str(PROJ))
     said, err = c.call("run_start", folder=str(PROJ), profile="full", window=False)
     check(err and said["error"] == "folder_not_allowed", "taking the folder off the list takes effect at once")

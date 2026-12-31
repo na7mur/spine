@@ -2,6 +2,20 @@
 
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
+## 0.9.6
+**In short:** private values that a build prints are hidden in more forms and in more places, a run you stop yourself is no longer reported as a failure, and a log list made with Windows PowerShell is read. This download also brings everything under 0.9.5, which had no download of its own.
+
+What changed:
+- **Private values are hidden in more forms.** Sign-in details that a build printed in quotes, as part of a web address or after an option of a command could be shown as they were.
+- **They are hidden in every place, not only in the answers.** Notifications, saved error summaries, saved runs, the slow report and the slow log skipped that step. The same rules now also hold for `check.py` when no monitor is running, and for `export_chat.py --redact`. The build's own log file is never changed: what it holds is still in it.
+- **A run you stop is not a failure.** When Claude stopped a run, its last words came in while the stop was still going on, so Spine could notify you of a problem and paint the run red. It now ends as stopped. A command that had already failed before the stop is still a failure, and no longer reads as stopped.
+- **Stopping a run waits long enough for the answer.** A stop first asks the command to end and gives it a few seconds. With many programs to end, the connector gave up before that was done.
+- **A `watch.txt` made with Windows PowerShell works.** PowerShell's `>` writes UTF-16, and Spine then ignored the whole list without a word. `config.json` and `profiles.json` are read in that form too. One odd line in `watch.txt` no longer loses the others, and a list that holds two encodings is repaired when a file is added.
+- **"Open log" works for earlier runs.** For a run Spine only remembered from its saved copy, it said "That log is gone" even when the log was there.
+- **The oldest notes are forgotten first.** With more than 300 notes on what fixed a failure, some were dropped by name instead of by age. A failure without a note now goes before one with a note, and the newest failure always stays.
+- **Small things.** Two to-do steps of the same name keep their own times. Warnings of two runs that began in the same second are kept apart. Run names with `%` or `&` open in the window. Step times are saved again when the history file was locked at the start and then removed. Claude's settings file is replaced whole, with its permissions, when Spine connects to it.
+- **A drawing test that failed about one time in 25 is fixed.** Windows can give a wrong width for a word when several threads measure a new font at the same moment. Spine itself draws from one thread, so its windows were not affected.
+
 ## 0.9.5
 **In short:** more crashes say what happened and where (deep Python errors, every kind of Node error, PowerShell 7), the final test counts are right for unittest, Node, Jest and Vitest, waiting for a run survives a restart of Spine, and a damaged notes file is no longer thrown away.
 

@@ -518,6 +518,50 @@ class Accuracy(unittest.TestCase):
             proc.wait()
         self.assertEqual(sorted(check.checkpoints()), sorted(f"k{n}" for n in range(10)))
 
+    def test_a_full_note_file_forgets_the_oldest_without_a_fix_first(self):
+        made = {f"a{n:03}": {"reason": "x", "at": n} for n in range(300)}
+        made["a000"]["fix"] = "the person's own note"
+        made["zz old"] = {"reason": "x"}                     # from before times were kept
+        made["0 new"] = {"reason": "x", "at": 999}            # first by name, newest by time
+        check.save_fixes(dict(sorted(made.items())))
+        left = check.fixes()
+        self.assertEqual(len(left), 300)
+        self.assertIn("a000", left)
+        self.assertIn("0 new", left)
+        self.assertNotIn("zz old", left)
+        self.assertNotIn("a001", left)
+        # Every one of 300 has a note: what fails now still gets in, and its fix can be noted.
+        check.save_fixes({f"b{n:03}": {"reason": "x", "at": n, "fix": "y"} for n in range(300)})
+        check.seen_failure("the parser lost a bracket")
+        self.assertTrue(check.remember_fix("put it back"))
+        self.assertEqual(check.seen_failure("the parser lost a bracket"), "put it back")
+        self.assertEqual(len(check.fixes()), 300)
+
+    def test_the_scripts_hide_by_the_monitors_own_rules(self):
+        """src/text.rs tries its rules on real lines; here the scripts must have the very same ones, and use them."""
+        import export_chat
+        source = (Path(__file__).resolve().parent / "src" / "text.rs").read_text("utf-8")
+        body = source.split("pub fn hide_secrets(", 1)[1].split("\n}", 1)[0]
+        rust = re.findall(r're!\(\s*r(#?)"(.*?)"\1\s*\)', body, re.S)
+        ours = [pattern.pattern for pattern, _ in slowness._HIDE]
+        self.assertEqual([re.sub(r"^\(\?\w+\)", "", text) for _, text in rust], ours)
+        real = slowness.hide_secrets
+        slowness.hide_secrets = lambda text: text.replace("plum", "<hidden>")
+        try:
+            log = Path(tempfile.mkdtemp()) / "x.log"
+            log.write_text("a plum fell\n", "utf-8")
+            self.assertEqual(check.why_lines(log), ["a <hidden> fell"])
+            self.assertEqual(export_chat.scrub("a plum fell"), "a <hidden> fell")
+        finally:
+            slowness.hide_secrets = real
+
+    def test_one_very_long_line_does_not_hold_the_answer_up(self):
+        for unit in ("a.b-", "a/b:", "word ", "--x ", '"', "\\", "a = ", "a: "):
+            line = unit * (40_000 // len(unit))
+            began = time.perf_counter()
+            self.assertEqual(slowness.hide_secrets(line), line)
+            self.assertLess(time.perf_counter() - began, 2.0, repr(unit))
+
     def test_two_chat_exports_in_one_second_do_not_overwrite(self):                # R1-15
         import export_chat
         out = Path(tempfile.mkdtemp())
