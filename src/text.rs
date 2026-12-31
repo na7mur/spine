@@ -99,8 +99,7 @@ pub fn hide_secrets(text: &str) -> String {
     let out = re!(r"(?i)\b(authorization:\s*basic\s+)[\w+/=-]{6,}").replace_all(&out, "$1<secret>");
     // What stands before the "@" of a web address: scheme://name:word@host.  A name alone can be a token on the web,
     // but not elsewhere ("ssh://git@host").
-    let out = re!(r#"(?i)([a-z0-9+.-]://)[^\s"'/@:]*:[^\s"'/]*@"#)
-        .replace_all(&out, "$1<secret>@");
+    let out = re!(r#"(?i)([a-z0-9+.-]://)[^\s"'/@:]*:[^\s"'/]*@"#).replace_all(&out, "$1<secret>@");
     let out = re!(r#"(?i)\b(https?://)[^\s"'/@:<]+@"#).replace_all(&out, "$1<secret>@");
     // A name with one of these words in it, "=", and a value in quotes: "...", '...' or \"...\".  A line that was cut
     // off has no closing quote, and is then hidden to its end.
