@@ -562,6 +562,41 @@ class Accuracy(unittest.TestCase):
             self.assertEqual(slowness.hide_secrets(line), line)
             self.assertLess(time.perf_counter() - began, 2.0, repr(unit))
 
+    def said(self, *argv):
+        """(exit code, what it printed) of check.py with these words; no monitor is asked or started."""
+        kept, check.ensure_running = check.ensure_running, lambda **_: None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = check.main(list(argv))
+        finally:
+            check.ensure_running = kept
+        return code, out.getvalue()
+
+    def test_trust_says_so_when_there_is_nothing_to_trust(self):
+        code, words = self.said("trust", "--in", tempfile.mkdtemp())
+        self.assertEqual(code, 1)
+        self.assertIn("no .spine.json", words)
+
+    def test_an_odd_rule_file_is_said_in_one_line(self):
+        folder = Path(tempfile.mkdtemp())
+        (folder / "a.py").write_text("x", "utf-8")
+        kept, check.changed_files = check.changed_files, lambda _: ["a.py"]
+        try:
+            for text in ('["npm test"]', '{"rules": {"a": 1}}', '{"rules": ["npm test"]}', '{"rules": [{"changed": "*"}]}',
+                         '{"rules": [{"changed": "*", "run": 5}]}', '{"full": ["npm", "test"]}'):
+                (folder / ".spine.json").write_text(text, "utf-8")
+                with self.assertRaises(SystemExit, msg=text) as stop:
+                    self.said("affected", "--in", str(folder))
+                self.assertIn(".spine.json", str(stop.exception), text)
+        finally:
+            check.changed_files = kept
+
+    def test_an_option_with_nothing_after_it_shows_the_help(self):
+        for words in (("trust", "--in"), ("affected", "--in"), ("resume", "--in"), ("resume", "--name"), ("wait", "soon")):
+            code, said = self.said(*words)
+            self.assertEqual(code, 2, words)
+            self.assertIn("check.py", said, words)
+
     def test_two_chat_exports_in_one_second_do_not_overwrite(self):                # R1-15
         import export_chat
         out = Path(tempfile.mkdtemp())
