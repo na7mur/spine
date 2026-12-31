@@ -22,12 +22,13 @@ fn main() {
     // run's verdict does not need the usual times.
     let history = History::default();
     let mut run = Run::new(&log, None);
-    // A finished log settles on the look after the one that read its last lines.
-    for _ in 0..4 {
+    // A look reads a few megabytes, so a big log needs many; a finished one settles on the look after its last lines.
+    // One that brings nothing new (a log that may not be opened) counts too, so this always ends.
+    let mut spare = 4;
+    while run.state == State::Running && spare > 0 {
+        let was = run.position();
         run.read(&history, now());
-        if run.state != State::Running {
-            break;
-        }
+        spare -= i32::from(run.position() <= was);
     }
     println!("{}", run.view(&history, now()));
     std::process::exit(i32::from(run.state == State::Running));

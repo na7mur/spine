@@ -147,11 +147,14 @@ def report(data: Path, run: str, key: str, log: Path, ms: int, code: int, verify
         out["status"] = "slow" if signals else "usual"
     if verify:
         out["verify"] = compare(folder, history.get(key, []), verify, ms, code, found)
-    history[key] = (history.get(key, []) + [{"run": run, "ms": ms, "exit": code, "crates": crates,
+    # Taken out and put back at the end: what is dropped below is the command that was not used for longest.
+    history[key] = (history.pop(key, []) + [{"run": run, "ms": ms, "exit": code, "crates": crates,
                                              "m": {k: v[2] for k, v in found.items()}}])[-12:]
     save(folder / "history.json", dict(list(history.items())[-60:]))
     names = load_for_update(folder / "names.json", {})
-    names.update({k: v[1] for k, v in found.items()})
+    for ident, (_, name, _) in found.items():
+        names.pop(ident, None)
+        names[ident] = name
     save(folder / "names.json", dict(list(names.items())[-2000:]))
     save(folder / f"{run}.json", out)
     save(folder / "latest.json", out)

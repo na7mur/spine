@@ -47,6 +47,14 @@ class Slowness(unittest.TestCase):
             self.run_once(n, 3000, 0.5, code=1)
         self.assertEqual(self.run_once(4, 3000, 0.5)["n"], 0)
 
+    def test_a_command_used_every_day_keeps_its_history(self):
+        log = self.data / "x.log"
+        log.write_text("", "utf-8")
+        for n in range(70):                                  # more commands than are kept, "daily" between them
+            slowness.report(self.data, f"{2 * n:016x}", "daily", log, 1000, 0)
+            slowness.report(self.data, f"{2 * n + 1:016x}", f"once-{n}", log, 1000, 0)
+        self.assertEqual(slowness.report(self.data, f"{999:016x}", "daily", log, 1000, 0)["n"], 10)
+
     def test_noise_is_not_slow(self):
         for n, ms in enumerate((3000, 3100, 2900), 1):
             self.run_once(n, ms, 0.5)
@@ -190,6 +198,11 @@ class Rules(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(b"x\n" * 200_000 + b"last\n")
         self.assertEqual(check.tail(path, 2), ["x", "last"])
+
+    def test_the_end_of_a_log_is_the_commands_own_words(self):
+        path = Path(tempfile.mkdtemp(), "x.log")
+        path.write_bytes(b"[check] run: x\n[check] pid 5\n[check] receipt\n\x1b[31mit broke\x1b[0m\n\n[check] exit 1\n")
+        self.assertEqual(check.tail(path), ["it broke"])
 
     def test_a_compile_error_followed_by_warnings_is_still_shown(self):
         path = Path(tempfile.mkdtemp(), "run.err")
@@ -428,6 +441,16 @@ class Accuracy(unittest.TestCase):
         self.assertTrue(before and after)
         self.assertNotEqual(before, after)
 
+    def test_a_changed_file_with_an_accent_is_matched_by_its_rule(self):
+        import subprocess
+        folder = Path(tempfile.mkdtemp())
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], cwd=folder, capture_output=True)
+        (folder / "m\u00fcller.txt").write_text("1", "utf-8")
+        git("init", "-q"), git("add", "-A"), git("commit", "-qm", "x")
+        (folder / "m\u00fcller.txt").write_text("2", "utf-8")
+        (folder / "\u4e2d new.txt").write_text("1", "utf-8")
+        self.assertEqual(check.changed_files(folder), ["m\u00fcller.txt", "\u4e2d new.txt"])
+
     def test_affected_names_every_matching_test_file(self):                      # R2-29
         import subprocess
         repo = Path(tempfile.mkdtemp())
@@ -549,6 +572,89 @@ class SeenBefore(unittest.TestCase):
         self.assertEqual(check.seen_failure("ModuleNotFoundError: No module named 'foo'"), "pip install foo")
 
 
+    def test_words_that_only_say_it_failed_get_no_fix_and_others_do(self):
+        check.DATA = Path(tempfile.mkdtemp())
+        for bare in ("1 test(s) failed.", "Tests failed.", "Error: exit code 2"):
+            check.seen_failure(bare)
+            self.assertFalse(check.remember_fix("restart it"), bare)
+        check.seen_failure("Python is missing the module left_pad.")
+        self.assertTrue(check.remember_fix("install it"))
+        self.assertEqual(check.seen_failure("Python is missing the module left_pad."), "install it")
+
+    def test_the_two_lists_of_bare_words_are_one(self):
+        source = (Path(__file__).resolve().parent / "src" / "mcp.rs").read_text("utf-8")
+        body = re.search(r"const BARE: \[&str; \d+\] = \[(.*?)\];", source, re.S)[1]
+        self.assertEqual(set(re.findall(r'"(\w+)"', body)), check.BARE)
+
+
+class WaitThroughAnUpdate(unittest.TestCase):
+    def setUp(self):
+        self.real = (check.marks, check.ask, check.time.sleep, check.AWAY)
+        check.time.sleep = lambda s: None
+        check.ask = lambda path: {"run": None}
+
+    def tearDown(self):
+        check.marks, check.ask, check.time.sleep, check.AWAY = self.real
+
+    def wait(self, answers):
+        answers = iter(answers)
+
+        def marks():
+            said = next(answers)
+            if isinstance(said, Exception):
+                raise said
+            return said
+
+        check.marks = marks
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            return check.wait(1), out.getvalue()
+
+    def test_spine_restarting_does_not_end_the_wait(self):
+        quiet = ((None, ""), set(), {})
+        code, _ = self.wait([quiet, ConnectionRefusedError(), ConnectionRefusedError(), quiet, ((None, ""), set(), {"r": "passed"})])
+        self.assertEqual(code, 0)
+
+    def test_spine_gone_for_good_is_said_plainly(self):
+        check.AWAY = -1
+        code, said = self.wait([((None, ""), set(), {}), ConnectionRefusedError()])
+        self.assertEqual(code, 2)
+        self.assertIn("stopped answering", said)
+
+    def test_time_running_out_while_spine_is_away_is_not_a_failed_build(self):
+        def ask(path):
+            if clock[0] > 60:
+                raise ConnectionRefusedError()
+            return {"run": None}
+
+        clock, real = [0.0], check.time.time
+        check.ask = ask
+        check.time.time = lambda: clock.__setitem__(0, clock[0] + 25) or clock[0]
+        try:
+            code, said = self.wait([((None, ""), set(), {})] + [ConnectionRefusedError()] * 9)
+        finally:
+            check.time.time = real
+        self.assertEqual(code, 2)
+        self.assertIn("stopped answering", said)
+
+
+class Options(unittest.TestCase):
+    def test_a_title_that_looks_like_an_option_is_only_a_title(self):
+        given, words, command = check.options(["--title", "--", "--in", "D", "--", "x", "--in", "y"], ("--title", "--in"))
+        self.assertEqual((given, words, command), ({"--title": "--", "--in": "D"}, [], ["x", "--in", "y"]))
+        given, words, command = check.options(["--title", "--in", "--in", "D", "full"], ("--title", "--in"))
+        self.assertEqual((given, words, command), ({"--title": "--in", "--in": "D"}, ["full"], None))
+
+    def test_a_run_with_no_command_shows_the_help(self):
+        real, check.ensure_running = check.ensure_running, lambda needed=True: None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(check.main(["run", "--"]), 2)
+            self.assertIn("check.py run", out.getvalue())
+        finally:
+            check.ensure_running = real
+
+
 class Damaged(unittest.TestCase):
     """A history or resume file that cannot be read is kept, never silently replaced (harsh check W4)."""
 
@@ -564,6 +670,17 @@ class Damaged(unittest.TestCase):
             kept = list(check.DATA.glob("checkpoints.bad-*.json"))
             self.assertEqual([p.read_text("utf-8") for p in kept], [garbage], repr(garbage))
             self.assertEqual(list(check.checkpoints()), ["k"])
+
+    def test_damaged_notes_and_trust_are_kept_whole(self):
+        check.DATA = Path(tempfile.mkdtemp())
+        for name in ("fixes", "trusted"):
+            (check.DATA / f"{name}.json").write_text('{"mine": {"fix": "ab', "utf-8")
+        check.seen_failure("Python is missing the module left_pad.")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.trust(tempfile.mkdtemp()), 0)
+        for name in ("fixes", "trusted"):
+            kept, = check.DATA.glob(f"{name}.bad-*.json")
+            self.assertEqual(kept.read_text("utf-8"), '{"mine": {"fix": "ab')
 
     def test_a_checkpoint_file_that_cannot_be_read_is_not_overwritten(self):
         (check.DATA / "checkpoints.json").write_text(json.dumps({"old": {"exit": 1}}), "utf-8")
@@ -1032,6 +1149,9 @@ class Versions(unittest.TestCase):
         self.assertEqual(re.findall(r"(?:FILE|PRODUCT)VERSION (\d+,\d+,\d+),0", build), [version.replace(".", ",")] * 2)
         self.assertIn(f'#define Version "{version}"', read("installer/spine.iss"))
         self.assertIn(f'version="{version}.0"', read("assets/spine.manifest"))
+        self.assertEqual(json.loads(read("mod/spine-indicator/.claude-plugin/plugin.json"))["version"], version)
+        for lock in ("Cargo.lock", "side/Cargo.lock"):
+            self.assertEqual(re.search(r'name = "spine"\nversion = "([^"]+)"', read(lock))[1], version, lock)
 
     def test_the_installer_stops_the_old_spine_before_it_opens_the_new_one(self):
         # tools/installer_test.py proves it on a real Windows; this keeps the order from being lost in between.

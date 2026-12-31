@@ -2,6 +2,22 @@
 
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
+## 0.9.5
+**In short:** more crashes say what happened and where (deep Python errors, every kind of Node error, PowerShell 7), the final test counts are right for unittest, Node, Jest and Vitest, waiting for a run survives a restart of Spine, and a damaged notes file is no longer thrown away.
+
+What changed:
+- **More crashes say what happened and where.** A long Python traceback, a Python file with a syntax error, most Node errors, a PowerShell 7 error, an unknown command in cmd and a script line in Git Bash used to end as "A step stopped with an error". They now give the error itself with its file and line. For Python that is the last line in your own code, not one inside a library. A Windows PowerShell message that is wrapped over several lines is put back together.
+- **A pytest file that cannot be loaded is named**, with its reason (a missing module, a syntax error), instead of only being counted.
+- **Final test counts come from the test runner's own last lines.** Python's unittest, Node, Jest and Vitest could be counted wrong, and so could a run with skipped tests: two tests of the same name in different classes counted as one failure. Spine's log of finished runs has the same counts.
+- **A very large log is read to its end** by `spine-read`. Over 16 MB it used to stop early, so the failure at the end was missed.
+- **Thousands of error lines no longer slow Spine down.** The time to read such a log grew with the square of their number: 20,000 of them took half a minute.
+- **Waiting survives a restart of Spine.** `check.py wait` ended with an error when Spine was updated or restarted meanwhile. It now waits up to a minute for Spine to come back, and says so plainly when it does not.
+- **A damaged notes file is kept.** When `fixes.json` or the list of trusted projects could not be read, the next note replaced it with a new, empty one. The damaged file is now put aside under another name, and files are written whole or not at all.
+- **Changed files with accents or spaces are matched by their rules**, in `affected` and in the connector. A rule may use `[abc]` and `[!abc]`, and the connector no longer stops at five test files without saying so.
+- **A command used every day keeps its history.** The slowness log dropped the commands it learned first, even the ones used most.
+- **"SEEN BEFORE" is not offered for words that only say that something failed**, such as "exit code 1", which fitted any failure.
+- **Small things.** A title that looks like an option is only a title; `check.py run --` with no command shows the help; the end of a log no longer shows Spine's own lines, blank lines or colour codes; the Claude Code plugin has the same version number as Spine.
+
 ## 0.9.4
 **In short:** a normal install leaves Spine open (it used to be stopped again at once), `cargo` runs right after an update, Stop is never undone by a session that happened to be asking, Rust failures say what happened and where, passing and failing Node tests are read right, a command runs even where Spine does not, and a small side build can learn new tools.
 

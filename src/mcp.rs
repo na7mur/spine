@@ -10,7 +10,7 @@
 // `re!` compiles each pattern once however often it is reached, so a loop costs nothing.
 #![allow(clippy::regex_creation_in_loops)]
 
-use monitor_core::history::read_text;
+use monitor_core::history::{read_text, set_aside};
 use monitor_core::re;
 use monitor_core::text::{cut, now};
 use serde_json::{json, Map, Value};
@@ -218,16 +218,24 @@ fn generic(sig: &str) -> bool {
         < 2
 }
 
+/// A rule's pattern as check.py reads it: `*`, `?`, `[abc]` and `[!abc]`.
 fn glob(pattern: &str) -> Option<regex::Regex> {
     let body = regex::escape(pattern)
         .replace(r"\*", ".*")
         .replace(r"\?", ".");
+    let body = re!(r"\\\[(!?)(.+?)\\\]").replace_all(&body, |c: &regex::Captures| {
+        let not = if c[1].is_empty() { "" } else { "^" };
+        format!("[{not}{}]", c[2].replace(r"\-", "-"))
+    });
     regex::Regex::new(&format!("(?i)^{body}$")).ok()
 }
 
+/// More test files than this for one changed file cannot go on one command line; check.py has the same limit.
+const MANY: usize = 100;
+
 /// Files under `folder` with this name, not too deep and not in the usual heaps.
 fn find(folder: &Path, name: &str, depth: usize, found: &mut Vec<PathBuf>) {
-    if depth > 5 || found.len() >= 5 {
+    if depth > 5 || found.len() > MANY {
         return;
     }
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -258,12 +266,14 @@ fn changed_files(folder: &Path) -> Result<Vec<String>, String> {
             return Err("affected_plan needs a git repository.".into());
         }
         Ok(String::from_utf8_lossy(&done.stdout)
-            .lines()
+            .split('\0')
+            .filter(|n| !n.is_empty())
             .map(str::to_string)
             .collect())
     };
-    let mut all = git(&["diff", "--name-only", "--relative", "HEAD"])?;
-    all.extend(git(&["ls-files", "--others", "--exclude-standard"])?);
+    // -z: without it git writes a name with an accent in quotes and codes, which no rule matches.
+    let mut all = git(&["diff", "--name-only", "--relative", "-z", "HEAD"])?;
+    all.extend(git(&["ls-files", "--others", "--exclude-standard", "-z"])?);
     all.sort();
     all.dedup();
     Ok(all)
@@ -313,10 +323,11 @@ fn plan(folder: &Path) -> Result<Value, String> {
             .filter_map(|f| f.strip_prefix(folder).ok())
             .map(|f| f.to_string_lossy().replace('\\', "/"))
             .collect();
-        if found.is_empty() {
-            uncovered.push(name);
+        if found.is_empty() || found.len() > MANY {
+            uncovered.push(name); // too many is said, never quietly cut short
+        } else {
+            tests.extend(found);
         }
-        tests.extend(found);
     }
     // The same one can come from files that are not neighbours in the list.
     let mut seen = std::collections::HashSet::new();
@@ -456,10 +467,40 @@ impl Mcp {
             .unwrap_or_default()
     }
 
+    /// The notes, to be saved over.  A damaged file is kept aside whole; `None` when it cannot be read or moved, and
+    /// then it is left alone.
+    fn fixes_to_change(&self) -> Option<Map<String, Value>> {
+        let path = self.data.join("fixes.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Map::new()),
+            Err(_) => return None,
+        };
+        let known = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok());
+        known.or_else(|| set_aside(&path).map(|_| Map::new()))
+    }
+
+    /// Written whole beside the old file and then put in its place.
     fn save_fixes(&self, known: &Map<String, Value>) -> bool {
         let _ = std::fs::create_dir_all(&self.data);
-        serde_json::to_string_pretty(known)
-            .is_ok_and(|t| std::fs::write(self.data.join("fixes.json"), t).is_ok())
+        let spare = self
+            .data
+            .join(format!("fixes.json.{}.tmp", std::process::id()));
+        let saved = serde_json::to_string_pretty(known).is_ok_and(|t| {
+            std::fs::File::create(&spare)
+                .and_then(|mut f| {
+                    f.write_all(t.as_bytes())?;
+                    f.sync_all()
+                })
+                .and_then(|()| std::fs::rename(&spare, self.data.join("fixes.json")))
+                .is_ok()
+        });
+        if !saved {
+            let _ = std::fs::remove_file(&spare);
+        }
+        saved
     }
 
     /// A digest: why, what to do, a few lines, and the fix noted last time.
@@ -693,14 +734,15 @@ impl Mcp {
                     .map(|v| v["error"]["reason"].clone())
                     .unwrap_or_default();
                 let why = latest.as_str().unwrap_or("");
-                let mut known = self.fixes();
-                let saved = !note.is_empty() && !why.is_empty() && !generic(&signature(why)) && {
+                let wanted = !note.is_empty() && !why.is_empty() && !generic(&signature(why));
+                let known = wanted.then(|| self.fixes_to_change()).flatten();
+                let saved = known.is_some_and(|mut known| {
                     let entry = known
                         .entry(signature(why))
                         .or_insert_with(|| json!({"reason": cut(why, 300), "times": 1}));
                     entry["fix"] = json!(cut(note, 500));
                     self.save_fixes(&known)
-                };
+                });
                 json!({"saved": saved})
             }
             "slowness_log" => self.slowness(text("run")),
@@ -1169,6 +1211,81 @@ mod tests {
             ["C:\\one\\lpt1.log", "C:\\two\\app.log"]
         );
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_damaged_note_file_is_kept_whole_and_a_new_note_still_saved() {
+        let data = std::env::temp_dir().join(format!("spine-fixes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(std::fs::create_dir_all(&data).is_ok());
+        let mcp = Mcp { data: data.clone() };
+        assert!(std::fs::write(data.join("fixes.json"), "{\"old note\": {\"fi").is_ok());
+        let mut known = mcp.fixes_to_change().unwrap_or_default();
+        assert!(known.is_empty());
+        known.insert("new".into(), json!({"fix": "did it"}));
+        assert!(mcp.save_fixes(&known));
+        assert_eq!(mcp.fixes()["new"]["fix"], "did it");
+        let kept: Vec<_> = std::fs::read_dir(&data)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("fixes.bad-"))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .collect();
+        assert_eq!(kept, ["{\"old note\": {\"fi"]);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_rule_matches_the_names_check_py_matches() {
+        for (pattern, name, fits) in [
+            ("src/*", "src/a/b.rs", true),
+            ("src/[ab].rs", "src/b.rs", true),
+            ("src/[!ab].rs", "src/b.rs", false),
+            ("src/[!ab].rs", "src/c.rs", true),
+            ("src/v[0-9].rs", "src/v7.rs", true),
+            ("src/?.rs", "src/ab.rs", false),
+        ] {
+            let found = glob(pattern).is_some_and(|g| g.is_match(name));
+            assert_eq!(found, fits, "{pattern} {name}");
+        }
+    }
+
+    #[test]
+    fn a_plan_names_every_test_file_and_files_with_accents() {
+        let folder = std::env::temp_dir().join(format!("spine-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for n in 0..7 {
+            assert!(std::fs::create_dir_all(folder.join(format!("p{n}"))).is_ok());
+            assert!(std::fs::write(folder.join(format!("p{n}/test_cart.py")), "").is_ok());
+        }
+        let git = |args: &[&str]| {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(&folder)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                // Its own console: another test sends Ctrl+C to the one these tests share.
+                .creation_flags(NO_WINDOW)
+                .args(args)
+                .output();
+            assert!(
+                done.as_ref().is_ok_and(|d| d.status.success()),
+                "{args:?}: {done:?}"
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "x"]);
+        assert!(std::fs::write(folder.join("cart.py"), "").is_ok());
+        let said = plan(&folder).unwrap_or_default();
+        let command = said["commands"][0].as_str().unwrap_or("").to_string();
+        assert_eq!(command.matches("test_cart.py").count(), 7, "{said}");
+        let rules = r#"{"rules": [{"changed": "m\u00fcller *", "run": "npm test"}, {"changed": "*", "run": "other"}]}"#;
+        assert!(std::fs::write(folder.join(".spine.json"), rules).is_ok());
+        assert!(std::fs::write(folder.join("m\u{fc}ller one.txt"), "").is_ok());
+        let said = plan(&folder).unwrap_or_default();
+        assert!(texts(&said["commands"]).contains(&"npm test"), "{said}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

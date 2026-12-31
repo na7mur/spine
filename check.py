@@ -135,29 +135,44 @@ def marks() -> tuple:
     return (error.get("id"), error.get("time", "")), stalls, ended
 
 
+AWAY = 60                                           # seconds Spine may be gone before a wait gives up
+
+
 def wait(minutes: float) -> int:
+    gone = "Spine stopped answering, so nothing is known about the build."
     first = marks()
     view = ask("/view")
     if (view.get("run") or {}).get("state") == "running" and any(i["severity"] == "error" for i in view.get("incidents", [])):
         print(short(view))                          # it already failed
         return 1
     end = time.time() + minutes * 60
+    away = 0.0
     while time.time() < end:
         time.sleep(1)
-        error, stalls, ended = marks()
-        done = {k: v for k, v in ended.items() if k not in first[2]}
-        # A withdrawn report leaves an older error (or none) as the latest: that is not news.
-        if error[0] and error != first[0] and error[1] >= first[0][1]:
-            found = ask("/errors/latest")["error"]
-            print("\n".join([f"ERROR in {found.get('step')}: {found['reason']}", f"NEXT: {found.get('next')}"]
-                            + found.get("lines", []) + [f"log: {found['log']}"]))
-            return 1
-        if stalls - first[1] or done:
-            # One that did not pass is the one to show, so what is shown and what is returned agree.
-            shown = next((k for k, v in done.items() if v != "passed"), next(iter(done), ""))
-            print(short(ask("/view?run=" + shown)))
-            return 1 if {"stopped", "unsure", "ended"} & set(done.values()) else 0
-    print("Nothing new.\n" + short(ask("/view")))
+        try:
+            error, stalls, ended = marks()
+            done = {k: v for k, v in ended.items() if k not in first[2]}
+            # A withdrawn report leaves an older error (or none) as the latest: that is not news.
+            if error[0] and error != first[0] and error[1] >= first[0][1]:
+                found = ask("/errors/latest")["error"]
+                print("\n".join([f"ERROR in {found.get('step')}: {found['reason']}", f"NEXT: {found.get('next')}"]
+                                + found.get("lines", []) + [f"log: {found['log']}"]))
+                return 1
+            if stalls - first[1] or done:
+                # One that did not pass is the one to show, so what is shown and what is returned agree.
+                shown = next((k for k, v in done.items() if v != "passed"), next(iter(done), ""))
+                print(short(ask("/view?run=" + shown)))
+                return 1 if {"stopped", "unsure", "ended"} & set(done.values()) else 0
+            away = 0.0
+        except (OSError, ValueError):               # an update restarts Spine: that is not news about the build
+            away = away or time.monotonic()
+            if time.monotonic() - away > AWAY:
+                print(gone)
+                return 2
+    try:
+        print("Nothing new.\n" + short(ask("/view")))
+    except (OSError, ValueError):                   # still away when the time was up
+        print(gone)
     return 2
 
 
@@ -191,49 +206,68 @@ def fixes() -> dict:
 
 
 def save_fixes(known: dict):
-    DATA.mkdir(parents=True, exist_ok=True)
-    (DATA / "fixes.json").write_text(json.dumps(dict(list(known.items())[-300:]), indent=1), "utf-8")
+    slowness.save(DATA / "fixes.json", dict(list(known.items())[-300:]))
 
 
 # Spine's own words for "it failed and I cannot say why": a fix noted under them would be offered for every such failure.
 GENERIC_REASONS = ("a step stopped with an error", "the run stopped without saying")
+# Failure words that say nothing about what failed.  The connector (src/mcp.rs, `generic`) goes by the same list.
+BARE = {"error", "errors", "failed", "failure", "fail", "exit", "code", "status", "build", "test", "tests", "command",
+        "process", "returned", "non", "zero", "did", "not", "successfully", "with", "the", "was", "has", "had"}
+
+
+def generic(key: str) -> bool:
+    """Too bare to tie a fix to: fewer than two words that say what went wrong."""
+    return key.startswith(GENERIC_REASONS) or sum(len(w) > 2 and w not in BARE for w in re.split(r"[\W\d_]+", key)) < 2
 
 
 def seen_failure(reason: str) -> str:
     """Remembers the last failure, and returns the fix noted for it before, if any."""
-    known, key = fixes(), signature(reason)
-    if key.startswith(GENERIC_REASONS):
-        (DATA / "last-failure.txt").unlink(missing_ok=True)       # nothing to tie a note to either
-        return ""
-    entry = known.pop(key, {"reason": reason[:300], "times": 0})
-    entry["times"] += 1
-    known[key] = entry
-    save_fixes(known)
-    (DATA / "last-failure.txt").write_text(key, "utf-8")
-    return entry.get("fix", "")
+    key = signature(reason)
+    try:
+        if generic(key):
+            (DATA / "last-failure.txt").unlink(missing_ok=True)   # nothing to tie a note to either
+            return ""
+        # First, so that a note never lands on the failure before this one.
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / "last-failure.txt").write_text(key, "utf-8")
+        # A damaged file is kept aside, and one that cannot be read is left alone: these are the person's own notes.
+        known = slowness.load_for_update(DATA / "fixes.json", {})
+        entry = known.pop(key, None)
+        if not isinstance(entry, dict):
+            entry = {"reason": reason[:300]}
+        entry["times"] = entry.get("times", 0) + 1
+        known[key] = entry
+        save_fixes(known)
+        return entry.get("fix", "")
+    except OSError:
+        return ""                                   # a note that cannot be kept must not hide the failure itself
 
 
 def remember_fix(note: str) -> bool:
     """Ties a short note on what fixed it to the last failure."""
-    known = fixes()
     try:
         key = (DATA / "last-failure.txt").read_text("utf-8")
+        known = slowness.load_for_update(DATA / "fixes.json", {})
+        if not note.strip() or key not in known:
+            return False
+        known[key]["fix"] = note.strip()[:500]
+        save_fixes(known)
     except OSError:
         return False
-    if not note.strip() or key not in known:
-        return False
-    known[key]["fix"] = note.strip()[:500]
-    save_fixes(known)
     return True
 
 
 def changed_files(folder: Path) -> list[str]:
     def git(*args):
-        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, creationflags=NO_WINDOW)
+        # -z: without it git writes a name with an accent in quotes and codes, which no rule matches.
+        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, encoding="utf-8", errors="replace",
+                              creationflags=NO_WINDOW)
         if done.returncode:
             raise SystemExit("affected needs a git repository: " + done.stderr.strip()[:200])
-        return done.stdout.splitlines()
-    return sorted(set(git("diff", "--name-only", "--relative", "HEAD") + git("ls-files", "--others", "--exclude-standard")))
+        return [name for name in done.stdout.split("\0") if name]
+    return sorted(set(git("diff", "--name-only", "--relative", "-z", "HEAD")
+                      + git("ls-files", "--others", "--exclude-standard", "-z")))
 
 
 def plan(folder: str, rules: "bytes | None | bool" = False) -> dict:
@@ -317,12 +351,16 @@ def trusted(folder: str, digest: "str | None" = None, project: str = "", lf_dige
 
 
 def trust(folder: str) -> int:
-    saved = slowness.load(DATA / "trusted.json", {})
     data = read_rules(folder)                       # once: what is shown to be trusted is what these bytes are
     key = plain(folder)
-    saved[key] = digest_of(data)
-    saved[key + "|lf"] = lf_digest_of(data)
-    slowness.save(DATA / "trusted.json", saved)
+    try:
+        saved = slowness.load_for_update(DATA / "trusted.json", {})      # the other projects' answers are kept
+        saved[key] = digest_of(data)
+        saved[key + "|lf"] = lf_digest_of(data)
+        slowness.save(DATA / "trusted.json", saved)
+    except OSError as problem:
+        print(f"Not trusted: the list could not be saved ({problem.strerror or problem}). Try again.")
+        return 1
     print("Trusted this .spine.json. A change to it needs trusting again.")
     return 0
 
@@ -591,7 +629,9 @@ def tail(path: Path, lines: int = 12) -> list[str]:
     try:
         with open(path, "rb") as f:
             f.seek(max(0, f.seek(0, os.SEEK_END) - 65536))
-            return f.read().decode("utf-8", "replace").splitlines()[-lines:]
+            text = ANSI.sub("", f.read().decode("utf-8", "replace"))
+        # The wrapper's own lines are not the command's output.
+        return [x for x in text.splitlines() if x.strip() and not x.startswith("[check] ")][-lines:]
     except OSError:
         return []
 
@@ -1347,6 +1387,24 @@ def start(argv: list[str]) -> int:
     return answer(ok=False, error="start_failed")
 
 
+def options(argv: list[str], names: tuple[str, ...]) -> tuple[dict[str, str], list[str], "list[str] | None"]:
+    """(the named options, the other words, what follows "--").  Read in order, so a value that looks like an option,
+    such as a title of "--", is still only a value."""
+    values: dict[str, str] = {}
+    words: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--":
+            return values, words, argv[i + 1:]
+        if argv[i] in names and i + 1 < len(argv):
+            values.setdefault(argv[i], argv[i + 1])
+            i += 1
+        else:
+            words.append(argv[i])
+        i += 1
+    return values, words, None
+
+
 def main(argv: list[str]) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -1366,12 +1424,12 @@ def main(argv: list[str]) -> int:
         return 0
     ensure_running(needed=argv[:1] not in (["run"], ["profile"], ["resume"], ["affected"]))
     if argv[:1] == ["profile"] and len(argv) > 1:
-        folder = argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd()
-        title = argv[argv.index("--title") + 1] if "--title" in argv else ""
-        flags = ("--in", "--title", "--digest", "--project")
-        name = [a for i, a in enumerate(argv[1:], 1) if a not in flags and argv[i - 1] not in flags][0]
-        given = lambda flag: argv[argv.index(flag) + 1] if flag in argv[:-1] else ""
-        command, why, _ = profile_checked(folder, name, given("--digest"), given("--project"))
+        given, words, _ = options(argv[1:], ("--in", "--title", "--digest", "--project"))
+        if not words:
+            print(__doc__)
+            return 2
+        folder, title, name = given.get("--in") or os.getcwd(), given.get("--title", ""), words[0]
+        command, why, _ = profile_checked(folder, name, given.get("--digest", ""), given.get("--project", ""))
         if why:
             print(f"Cannot run profile {name}: {why}")
             return refuse_logged(folder, name, f"{why} (the project's rule file is not the one that was checked when the run was asked for)" if why == "untrusted_profile" else why)
@@ -1384,14 +1442,11 @@ def main(argv: list[str]) -> int:
         return run_affected(argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd())
     if argv[:1] == ["wait"]:
         return wait(float(argv[1]) if len(argv) > 1 else 9)
-    if argv[:1] == ["run"] and "--" in argv:
-        cut = argv.index("--")
-        folder = argv[argv.index("--in") + 1] if "--in" in argv[:cut] else os.getcwd()
-        name = argv[argv.index("--name") + 1] if "--name" in argv[:cut] else ""
-        profile = argv[argv.index("--profile") + 1] if "--profile" in argv[:cut] else ""
-        verify = argv[argv.index("--verify") + 1] if "--verify" in argv[:cut] else ""
-        title = argv[argv.index("--title") + 1] if "--title" in argv[:cut] else ""
-        return run_watched(folder, argv[cut + 1:], name, profile=profile, verify=verify, title=title)
+    if argv[:1] == ["run"]:
+        given, _, command = options(argv[1:], ("--in", "--name", "--profile", "--verify", "--title"))
+        if command:
+            return run_watched(given.get("--in") or os.getcwd(), command, given.get("--name", ""),
+                               profile=given.get("--profile", ""), verify=given.get("--verify", ""), title=given.get("--title", ""))
     if argv:
         print(__doc__)
         return 2

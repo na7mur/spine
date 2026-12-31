@@ -603,8 +603,8 @@ impl Monitor {
                 run.state.name().to_uppercase(),
                 run.kind,
                 span(ended - run.created),
-                run.done,
-                run.bad
+                run.counts().0,
+                run.counts().1
             ),
         );
         if run.state != RunState::Passed {
@@ -640,7 +640,7 @@ impl Monitor {
         let Some(run) = self.runs.get(key) else {
             return;
         };
-        if run.times.is_empty() && run.done == 0 {
+        if run.times.is_empty() && run.counts().0 == 0 {
             return;
         }
         let folder = self.paths.data.join("saved-runs");
@@ -1385,11 +1385,7 @@ impl Monitor {
             entries.insert(v["id"].as_str().unwrap_or("").to_string(), v.clone());
         }
         for r in self.runs.values() {
-            if !r.times.is_empty()
-                || r.done > 0
-                || r.partial_done > 0
-                || r.state == RunState::Running
-            {
+            if !r.times.is_empty() || r.counts().0 > 0 || r.state == RunState::Running {
                 let v = r.snapshot(&self.history, now());
                 let short: Map<String, Value> =
                     ["id", "state", "kind", "started", "elapsed", "step"]
@@ -1842,7 +1838,10 @@ mod pile_up_tests {
         m.discover();
         let left = files(&data.join("runs"), ".log").len();
         assert!(left <= 40, "{left} logs left");
-        assert!(m.runs.len() <= 40, "{} runs remembered", m.runs.len());
+        // Only its own: the PC running this test may be writing build logs that Spine follows too.
+        let own = data.to_string_lossy().replace('/', "\\");
+        let kept = m.runs.keys().filter(|k| k.starts_with(&own)).count();
+        assert_eq!(kept, left, "runs remembered");
         let _ = std::fs::remove_dir_all(&data);
     }
 }
