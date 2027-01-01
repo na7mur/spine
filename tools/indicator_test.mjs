@@ -2,7 +2,7 @@
 // Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
 // Run: node tools/indicator_test.mjs   (Node 22.18 or later, which reads TypeScript as it is)
 import assert from 'node:assert/strict'
-import { fitJob, ownJob, watchedAfter } from '../mod/spine-indicator/hooks/logic.ts'
+import { afterUpdate, fitJob, ownJob, watchedAfter } from '../mod/spine-indicator/hooks/logic.ts'
 
 // R1-08: the job shown is this session's, not the newest of all.
 const jobs = [{ session: 'B', done: 1, total: 8, percent: 12 }, { session: 'A', done: 2, total: 3, percent: 66 }]
@@ -16,6 +16,16 @@ const wide = fitJob('A', 'ExampleA', steps)
 assert.ok(wide.length <= 8000, String(wide.length))
 assert.equal(JSON.parse(decodeURIComponent(wide)).steps.length, 40, 'the step count is kept')
 assert.ok(fitJob('A', 'x', [['a', 'c']]).length < 200)
+
+// A picture letter on the limit is kept whole or left out, never cut in half.
+const picture = JSON.parse(decodeURIComponent(fitJob('A', 'x'.repeat(59) + '😀😀', [['y'.repeat(59) + '😀😀', 'p']])))
+assert.equal(picture.t, 'x'.repeat(59) + '😀')
+assert.equal(picture.steps[0][0], 'y'.repeat(59) + '😀')
+
+// A resumed session does not know its list yet: an update of a task in it must not send an empty one.
+assert.equal(afterUpdate([], { taskId: '3', status: 'completed' }), null)
+assert.deepEqual(afterUpdate([['3', 'a', 'p'], ['4', 'b', 'p']], { taskId: 3, status: 'completed' }), [['3', 'a', 'c'], ['4', 'b', 'p']])
+assert.deepEqual(afterUpdate([['3', 'a', 'p']], { taskId: '3', status: 'deleted' }), [])
 
 // R1-10: a denied build is not "watching".
 const watched = 'python check.py run -- pytest'

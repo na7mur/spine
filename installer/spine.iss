@@ -1,6 +1,6 @@
 ; Spine. Copyright (c) 2026 Red CodeK, part of Spine. All rights reserved.
 ; Proprietary: no copying, redistribution, derivative works or AI training without written permission. See LICENSE.
-#define Version "0.9.6"
+#define Version "0.9.7"
 #define Brand "Red CodeK"
 ; Preview build (ISCC /DPreview=1): another AppId and folder, a stand-in program, never stops or starts anything.
 ; Only for looking at the installer window.  The released installer is built without it.
@@ -137,6 +137,7 @@ Type: files; Name: "{app}\connected.txt"
 [Code]
 var
   WindowWasOpen: Boolean;
+  Moved: String;                 // where the program that was installed before is, while Setup works
 
 // Looks for (and with Kill, ends) only the Spine that is installed here, found by its file's whole path.  Another copy of
 // spine.exe, a portable one or a build on its way, has the same name and is none of the installer's business.
@@ -231,8 +232,16 @@ begin
   // Copies moved aside earlier go once nothing runs from them; one still in use simply stays.
   DelTree(Exe + '*.old', False, True, False);
   Result := '';
-  if FileExists(Exe) and not DeleteFile(Exe) and not RenameFile(Exe, Aside(Exe)) then
-    Result := 'Spine could not move its old program aside. Restart the PC and run this again.';
+  if not FileExists(Exe) then
+    exit;
+  // Moved, not deleted: when the new one cannot be put there (a full disk), DeinitializeSetup puts this one back.
+  Moved := Aside(Exe);
+  if not RenameFile(Exe, Moved) then
+  begin
+    Moved := '';
+    if not DeleteFile(Exe) then
+      Result := 'Spine could not move its old program aside. Restart the PC and run this again.';
+  end;
 end;
 
 // ---- The look of nazmur's pages, drawn inside the installer (recipe: tools\handoffs\nazmur-dither-effect.md) ----
@@ -1084,6 +1093,13 @@ end;
 
 procedure DeinitializeSetup;
 begin
+#ifndef Preview
+  if Moved <> '' then
+    if FileExists(ExpandConstant('{app}\spine.exe')) then
+      DeleteFile(Moved)          // one still running (Claude's connector) stays, and goes with the next update
+    else
+      RenameFile(Moved, ExpandConstant('{app}\spine.exe'));
+#endif
   try
     StopTick;
   except
@@ -1179,9 +1195,8 @@ begin
   end;
 end;
 
-function InitializeUninstall: Boolean;
-var
-  Code: Integer;
+// Not in InitializeUninstall: that runs before Windows asks "are you sure?", and answering No must leave Spine running.
+procedure EndSpine;
 begin
   StopSpine;
   // Removing the program: a copy that still will not quit is ended, or its file would stay behind.
@@ -1190,7 +1205,6 @@ begin
     InstalledSpine(True);
     Sleep(500);
   end;
-  Result := True;
 end;
 
 // The Claude connector is this same program, and Claude may start it again while it is being removed.
@@ -1213,13 +1227,15 @@ end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
+  if Step = usUninstall then
+    EndSpine;
   if Step = usPostUninstall then
     RemoveProgram;
 #ifdef Preview
   exit;
 #endif
   if (Step = usPostUninstall) and not UninstallSilent then
-    if MsgBox('Also delete your Spine run history, logs and settings?' + #13#10 + #13#10 + 'Choose No to keep them for next time. Either way, Spine forgets which folders Claude may build in.',
+    if MsgBox('Also delete your Spine run history, logs, settings and adapters?' + #13#10 + #13#10 + 'Choose No to keep them for next time. Either way, Spine forgets which folders Claude may build in.',
               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{localappdata}\Spine'), True, True, True);
 end;

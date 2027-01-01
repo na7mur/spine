@@ -18,7 +18,8 @@ use std::time::Duration;
 const W: i32 = 440;
 const H: i32 = 654;
 const UPDATE: (f32, f32, f32, f32) = (24.0, 620.0, 392.0, 24.0);
-const TABS: [&str; 4] = ["Main", "Errors", "Details", "Slow"];
+const TABS: [&str; 5] = ["Main", "Errors", "Details", "Slow", "Adapters"];
+const ADAPTERS: usize = 4;
 const BUTTONS: [(&str, f32, f32); 3] = [
     ("Open log", 24.0, 88.0),
     ("Copy", 120.0, 64.0),
@@ -294,6 +295,32 @@ fn wrap(
     out
 }
 
+/// A line in pieces that each fit the width of the window, at most `most` of them.
+fn pieces(words: &str, most: usize) -> Vec<String> {
+    // Letters of Chinese, Japanese and Korean, and pictures, are twice as wide as the others.
+    let wide = |c: char| match c as u32 {
+        0x1100..=0x115F | 0x2E80..=0xFFDC | 0x1F300.. => 2,
+        _ => 1,
+    };
+    let mut out = vec![String::new()];
+    let mut size = 0;
+    for c in words.trim_end().chars() {
+        if size + wide(c) > 58 {
+            if out.len() == most {
+                break;
+            }
+            out.push(String::new());
+            size = 0;
+        }
+        size += wide(c);
+        if let Some(last) = out.last_mut() {
+            last.push(c);
+        }
+    }
+    out.retain(|p| !p.is_empty());
+    out
+}
+
 /// A text page being put together: (text, colour, heading).
 #[derive(Default)]
 struct Page(Vec<(String, u32, bool)>);
@@ -305,9 +332,8 @@ impl Page {
 
     /// Long lines wrap rather than vanish.
     fn line(&mut self, words: &str, colour: u32) {
-        let chars: Vec<char> = words.trim_end().chars().collect();
-        for part in chars.chunks(58).take(4) {
-            self.0.push((part.iter().collect(), colour, false));
+        for part in pieces(words, 4) {
+            self.0.push((part, colour, false));
         }
     }
 
@@ -364,6 +390,38 @@ fn rows(s: &State) -> Vec<(String, u32, bool)> {
             if let Some(log) = run["log"].as_str() {
                 page.head("Log");
                 page.line(log, gdi::pal().mute);
+            }
+        }
+        ADAPTERS => {
+            let all = s.view["adapters"].as_array().map_or(&[][..], Vec::as_slice);
+            if all.is_empty() {
+                page.head("No adapters yet");
+                page.line(
+                    "A Spine rebuilt for one task or project is kept here.",
+                    gdi::pal().mute,
+                );
+                page.line(
+                    "Ask Claude to rebuild Spine for something.",
+                    gdi::pal().mute,
+                );
+            }
+            for a in all {
+                let word = |k: &str| a[k].as_str().unwrap_or("");
+                page.head(word("name"));
+                if !word("for").is_empty() {
+                    page.line(word("for"), gdi::pal().ink);
+                }
+                if !word("project").is_empty() {
+                    page.line(&format!("project  {}", word("project")), gdi::pal().mute);
+                }
+                let earlier = match a["earlier"].as_u64().unwrap_or(0) {
+                    0 => String::new(),
+                    n => format!(", {n} earlier kept"),
+                };
+                page.line(
+                    &format!("saved    {}{earlier}", word("day")),
+                    gdi::pal().mute,
+                );
             }
         }
         _ => {
@@ -637,7 +695,13 @@ fn banner(s: &State) -> (u32, String) {
 const GLIDE_MS: u128 = 160;
 const HOLD_MS: u128 = 700;
 /// Where each tab's word starts and how wide it is: the underline runs under the word.
-const TAB_AT: [(f32, f32); 4] = [(24.0, 33.0), (77.0, 40.0), (139.0, 43.0), (204.0, 29.0)];
+const TAB_AT: [(f32, f32); 5] = [
+    (24.0, 33.0),
+    (77.0, 40.0),
+    (139.0, 43.0),
+    (204.0, 29.0),
+    (257.0, 60.0),
+];
 /// The top of the page under the pickers.
 const TOP: f32 = 142.0;
 /// How many tasks the main window lists.
@@ -650,7 +714,7 @@ fn underline(s: &State) -> (f32, f32) {
         Some(at) if gdi::motion() && at.elapsed().as_millis() < GLIDE_MS => {
             let t = at.elapsed().as_millis() as f32 / GLIDE_MS as f32;
             let ease = 1.0 - (1.0 - t) * (1.0 - t);
-            let from = TAB_AT[s.ul_from.min(3)];
+            let from = TAB_AT[s.ul_from.min(TABS.len() - 1)];
             (
                 from.0 + (to.0 - from.0) * ease,
                 from.1 + (to.1 - from.1) * ease,
@@ -886,6 +950,7 @@ fn frame(c: &Canvas, s: &State) {
             (true, false) => "Start Spine",
             (true, true) if s.hold.is_some() => "Keep holding\u{2026}",
             (true, true) => "Hold to stop",
+            _ if s.tab == ADAPTERS && index == 0 => "Open folder",
             _ => label,
         };
         let hover = hovered(s, Control::Button(index));
@@ -944,7 +1009,9 @@ fn offered(s: &State) -> Option<String> {
     if s.updating {
         return None;
     }
-    let from_monitor = s.view["update"].as_str().filter(|_| s.update.is_empty());
+    // "Up to date" was true when it was pressed; what the monitor has found since is newer.
+    let settled = s.update.is_empty() || s.update.starts_with("Up to date");
+    let from_monitor = s.view["update"].as_str().filter(|_| settled);
     from_monitor
         .or_else(|| Some(s.update.as_str()).filter(|u| u.ends_with("is available.")))
         .map(str::to_string)
@@ -1488,15 +1555,8 @@ fn main_page(c: &Canvas, s: &State) {
         }
         label(c, y, "latest output", p.ink);
         y += 22.0;
-        let line: Vec<char> = run["last_line"].as_str().unwrap_or("").chars().collect();
-        for part in line.chunks(58).take(3) {
-            c.text_in(
-                (24.0, y),
-                &part.iter().collect::<String>(),
-                11.5,
-                p.mute,
-                Face::Mono,
-            );
+        for part in pieces(run["last_line"].as_str().unwrap_or(""), 3) {
+            c.text_in((24.0, y), &part, 11.5, p.mute, Face::Mono);
             y += 17.0;
         }
         let quiet = run["quiet_for"].as_f64().unwrap_or(0.0);
@@ -1697,12 +1757,24 @@ fn clock(epoch: f64) -> String {
 /// A step named by its raw command reads as plain words: the program and what it was asked to do.
 fn plain_step(name: &str) -> String {
     let name = name.trim();
-    let looks_raw =
-        name.contains(['\\', '/', '=']) || name.starts_with("python ") || name.starts_with("bash ");
-    if !looks_raw {
+    // The first word, or what is in quotes: a program in "Program Files".
+    let word = match name.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => name.split_whitespace().next().unwrap_or(name),
+    };
+    let lower = word.to_lowercase();
+    // "Client/server tests" is a name; only something that can be started makes it a command.
+    let is_program = [".exe", ".cmd", ".bat", ".ps1", ".sh", ".py", ".js"]
+        .iter()
+        .any(|end| lower.ends_with(end));
+    let raw = is_program
+        || name.contains(['\\', '='])
+        || name.contains(" --")
+        || ["/", "./", "../"].iter().any(|s| word.starts_with(s))
+        || ["python ", "bash "].iter().any(|s| name.starts_with(s));
+    if !raw {
         return name.to_string();
     }
-    let word = name.split_whitespace().next().unwrap_or(name);
     let word = word.rsplit(['\\', '/']).next().unwrap_or(word);
     let word = word.trim_end_matches(".exe");
     format!("Running {word}")
@@ -1749,10 +1821,14 @@ fn draw(c: &Canvas, s: &State) {
     if s.tab == 0 {
         return main_page(c, s);
     }
-    for (i, (line, colour, heading)) in rows(s).iter().skip(s.scroll).take(ROWS).enumerate() {
+    let page = rows(s);
+    // The page may have become shorter since it was scrolled (a new build has started): never past its end.
+    let from = s.scroll.min(page.len().saturating_sub(ROWS));
+    for (i, (line, colour, heading)) in page.iter().skip(from).take(ROWS).enumerate() {
         let y = 156.0 + i as f32 * 19.0;
         if *heading {
-            c.text_in((24.0, y), &line.to_lowercase(), 13.0, *colour, Face::Bold);
+            let words = fit(c, &line.to_lowercase(), 13.0, Face::Bold, 392.0);
+            c.text_in((24.0, y), &words, 13.0, *colour, Face::Bold);
         } else {
             c.text_in((24.0, y), line, 11.5, *colour, Face::Mono);
         }
@@ -1886,6 +1962,18 @@ fn press(window: HANDLE, s: &mut State, x: f32, y: f32) {
             }
             Control::PopOut => pop_out(),
             Control::Update => update_button(s),
+            // The folder is opened, never what is in it.
+            Control::Button(0) if s.tab == ADAPTERS => {
+                let folder = crate::adapters::folder(&s.data);
+                let there = std::fs::create_dir_all(&folder).is_ok();
+                let opened = there && Command::new("explorer.exe").arg(&folder).spawn().is_ok();
+                s.said = if opened {
+                    "Opened the folder"
+                } else {
+                    "Could not open the folder"
+                }
+                .into();
+            }
             Control::Button(index) => match BUTTONS[index].0 {
                 "Open log" if s.task.is_some() && s.view["run"].is_null() => {
                     s.said = "This task has no log yet".into();
@@ -1959,8 +2047,8 @@ fn busy(data: &std::path::Path) -> bool {
     status["run"]["state"] == "running" || !status["unlogged"].is_null()
 }
 
-/// Runs the installed updater and returns the last thing it said.
-fn updater(script: &std::path::Path, check_only: bool) -> String {
+/// Runs the installed updater (`only`: -CheckOnly or -DownloadOnly, empty to install) and returns the last thing it said.
+fn updater(script: &std::path::Path, only: &str) -> String {
     let mut command = Command::new("powershell");
     command
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
@@ -1968,8 +2056,8 @@ fn updater(script: &std::path::Path, check_only: bool) -> String {
         .args(["-Current", env!("CARGO_PKG_VERSION"), "-Manual"])
         .env_remove("PSModulePath")
         .creation_flags(0x0800_0000);
-    if check_only {
-        command.arg("-CheckOnly");
+    if !only.is_empty() {
+        command.arg(only);
     }
     command
         .output()
@@ -2012,7 +2100,13 @@ fn update_button(s: &mut State) {
     let data = s.data.clone();
     std::thread::spawn(move || {
         if !install {
-            return say_update(updater(&script, true), true);
+            return say_update(updater(&script, "-CheckOnly"), true);
+        }
+        // Downloading takes a while, and a build may start meanwhile: fetch first, then wait for it to end.
+        say_update("Downloading the update\u{2026}".into(), false);
+        let fetched = updater(&script, "-DownloadOnly");
+        if !fetched.trim().ends_with("is downloaded and checked.") {
+            return say_update(fetched, true);
         }
         if busy(&data) {
             say_update("Installing when the build ends.".into(), false);
@@ -2021,7 +2115,7 @@ fn update_button(s: &mut State) {
             }
         }
         say_update("Installing the update\u{2026}".into(), false);
-        say_update(updater(&script, false), true);
+        say_update(updater(&script, ""), true);
     });
 }
 
@@ -2137,13 +2231,13 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
             // SAFETY: the default handling of a message for our window.
             return unsafe { gdi::DefWindowProcW(window, message, wp, lp) };
         }
-        // Left and right change tab, 1 to 4 pick one: the window can be used without the mouse.
+        // Left and right change tab, 1 to 5 pick one: the window can be used without the mouse.
         0x0100 => {
             with_state(|s| {
                 let tab = match wp {
                     0x25 => Some(s.tab.saturating_sub(1)),
                     0x27 => Some((s.tab + 1).min(TABS.len() - 1)),
-                    0x31..=0x34 => Some(wp - 0x31),
+                    0x31..=0x35 => Some(wp - 0x31),
                     _ => None,
                 };
                 // T switches between light and dark, like the link beside the title.
@@ -2161,10 +2255,11 @@ unsafe extern "system" fn handle(window: HANDLE, message: u32, wp: usize, lp: is
             let down = ((wp >> 16) as u16 as i16) < 0;
             with_state(|s| {
                 let last = rows(s).len().saturating_sub(ROWS);
+                let at = s.scroll.min(last);
                 s.scroll = if down {
-                    (s.scroll + 3).min(last)
+                    (at + 3).min(last)
                 } else {
-                    s.scroll.saturating_sub(3)
+                    at.saturating_sub(3)
                 };
             });
             redraw();
@@ -2283,6 +2378,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_page_that_became_shorter_is_not_blank() {
+        let _ = gdi::start();
+        let mut s = state(json!({"run": {"state": "running"}}), 1, false, false, "");
+        s.scroll = 40;
+        let c = Canvas::recording(W, H, 1.0);
+        draw(&c, &s);
+        assert!(c.texts().iter().any(|t| t.words == "no errors in this run"));
+    }
+
+    #[test]
+    fn a_step_is_only_called_a_command_when_it_is_one() {
+        for name in [
+            "Client/server tests",
+            "Lint",
+            ".NET tests",
+            "Build A/B",
+            "python",
+        ] {
+            assert_eq!(plain_step(name), name);
+        }
+        for (name, want) in [
+            (
+                "\"C:\\Program Files\\nodejs\\node.exe\" x.js",
+                "Running node",
+            ),
+            ("C:\\tools\\lint.exe --all", "Running lint"),
+            ("./build.sh release", "Running build.sh"),
+            ("python -m pytest", "Running python"),
+        ] {
+            assert_eq!(plain_step(name), want);
+        }
+    }
+
+    #[test]
+    fn an_update_found_later_is_offered_after_up_to_date() {
+        let found = json!({"update": "Version 9.9.9 is available."});
+        let said = "Up to date. You have 0.9.6, the latest published is 0.9.6.";
+        assert!(offered(&state(found.clone(), 0, false, false, said)).is_some());
+        let failed = "Could not check for updates.";
+        assert!(offered(&state(found, 0, false, false, failed)).is_none());
+    }
+
     fn long_name() -> String {
         "A very long session or task name that will never fit on one line of the window".to_string()
     }
@@ -2328,6 +2466,8 @@ mod tests {
             "todo", "todo", "todo", "todo", "todo", "todo", "todo"])});
         let base = |r: Value| {
             json!({"run": r, "jobs": [], "sessions": sessions, "tasks": [], "history": [{"id": "a"}, {"id": "b"}],
+            "adapters": [{"name": long_name(), "for": "\u{754c}".repeat(200), "project": long_name(), "day": "2026-12-31 18:00", "earlier": 12},
+                         {"name": "b", "for": "", "project": "", "day": "2026-12-31 18:00", "earlier": 0}],
             "alerts": [{"text": "x".repeat(120)}], "pc": {"cpu": 12, "memory": 55}})
         };
         let mut with_tasks = base(run("running", &["done", "now", "todo"], json!({})));
@@ -2402,7 +2542,7 @@ mod tests {
             "Could not reach GitHub. Check the internet connection; Spine will try again later.",
         ];
         for (name, view) in views() {
-            for tab in 0..4 {
+            for tab in 0..TABS.len() {
                 for (task, pinned, update) in [
                     (false, false, updates[0]),
                     (true, true, updates[1]),
@@ -2494,6 +2634,7 @@ mod tests {
         // The labels, in their longest form, against the places made for them.
         for label in [
             "Open log",
+            "Open folder",
             "Copy",
             "Hold to stop",
             "Keep holding\u{2026}",
@@ -2632,6 +2773,7 @@ mod tests {
                 ),
             ),
             ("plain main window", state(json!({}), 2, false, false, "")),
+            ("adapters", state(json!({}), ADAPTERS, false, false, "")),
         ];
         for k in [1.0f32, 1.25, 1.5] {
             for (name, base) in &cases {
@@ -2671,6 +2813,7 @@ mod tests {
                         Control::PopOut => Some(vec!["Pop out".into()]),
                         Control::Button(i) => Some(match BUTTONS[i].0 {
                             "Stop Spine" => vec!["Hold to stop".into(), "Start Spine".into()],
+                            "Open log" => vec!["Open log".into(), "Open folder".into()],
                             other => vec![other.to_string()],
                         }),
                         _ => None,

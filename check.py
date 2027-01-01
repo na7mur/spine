@@ -291,9 +291,12 @@ def plan(folder: str, rules: "bytes | None | bool" = False) -> dict:
         config = {} if data is None else json.loads(data.decode("utf-8-sig"))
     except ValueError:
         raise SystemExit(".spine.json is not valid JSON.")
+    odd = rules_trouble(config)
+    if odd:
+        raise SystemExit(f".spine.json cannot be used: {odd}.")
     commands, uncovered, tests = [], [], []
     for name in changed_files(root):
-        matched = [r["run"] for r in config.get("rules", []) if fnmatch.fnmatch(name, r["changed"])]
+        matched = [r["run"] for r in config.get("rules") or [] if fnmatch.fnmatch(name, r["changed"])]
         commands += matched
         if matched:
             continue
@@ -312,6 +315,19 @@ def plan(folder: str, rules: "bytes | None | bool" = False) -> dict:
     if uncovered and config.get("full"):
         commands, uncovered = [config["full"]], []
     return {"commands": list(dict.fromkeys(commands)), "not_covered": uncovered[:20]}
+
+
+def rules_trouble(config) -> str:
+    """What is wrong with the shape of a rule file that is good JSON; empty when nothing is."""
+    if not isinstance(config, dict):
+        return 'it must be an object, like {"full": "npm test"}'
+    if not isinstance(config.get("full", ""), str):
+        return '"full" must be one command line in quotes'
+    rules = config.get("rules") or []
+    if not isinstance(rules, list) or not all(
+            isinstance(r, dict) and isinstance(r.get("changed"), str) and isinstance(r.get("run"), str) for r in rules):
+        return '"rules" must be a list of {"changed": "src/*", "run": "npm test"}'
+    return ""
 
 
 def read_rules(folder) -> "bytes | None":
@@ -364,6 +380,9 @@ def trusted(folder: str, digest: "str | None" = None, project: str = "", lf_dige
 def trust(folder: str) -> int:
     data = read_rules(folder)                       # once: what is shown to be trusted is what these bytes are
     key = plain(folder)
+    if data is None:
+        print("There is no .spine.json in that folder, so there is nothing to trust.")
+        return 1
     try:
         saved = slowness.load_for_update(DATA / "trusted.json", {})      # the other projects' answers are kept
         saved[key] = digest_of(data)
@@ -1429,6 +1448,9 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["start"]:
         return start(argv[1:])
+    if argv[:1] in (["trust"], ["affected"], ["resume"]) and argv[-1] in ("--in", "--name"):
+        print(__doc__)
+        return 2
     if argv[:1] == ["trust"]:
         return trust(argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd())
     if argv[:1] == ["resolve"] and len(argv) > 1 and re.fullmatch(r"[0-9a-f]{16}", argv[1]):
@@ -1457,6 +1479,9 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["affected"]:
         return run_affected(argv[argv.index("--in") + 1] if "--in" in argv else os.getcwd())
     if argv[:1] == ["wait"]:
+        if len(argv) > 1 and not re.fullmatch(r"\d+(?:\.\d+)?", argv[1]):
+            print(__doc__)
+            return 2
         return wait(float(argv[1]) if len(argv) > 1 else 9)
     if argv[:1] == ["run"]:
         given, _, command = options(argv[1:], ("--in", "--name", "--profile", "--verify", "--title"))

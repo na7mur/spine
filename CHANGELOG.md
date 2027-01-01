@@ -2,6 +2,21 @@
 
 Every version has its own release on the Releases page. Newest first. The short version of each is in its first lines; the rest is detail.
 
+## 0.9.7
+**In short:** a new Adapters tab keeps the Spines that Claude rebuilds for one task or project, pressing No on "uninstall?" no longer stops Spine, and an update that fails puts the old Spine back.
+
+What changed:
+- **Adapters.** A Spine rebuilt for one task or project can be saved in Spine, with what it is for, and found again in the new Adapters tab. Saving one again keeps the one before it. They stay on your PC. Spine only keeps and shows them: it never starts, sends or removes one. See the guide.
+- **Pressing No on "uninstall?" leaves Spine running.** Spine and Claude's connector were already closed by the time Windows asked.
+- **An update that fails puts the old Spine back.** With a full disk, for example, no Spine was left.
+- **An update started from the window waits for a build that begins while it downloads.** It used to look only before the download.
+- **Claude Code always gets its connector back.** When something else went wrong while connecting, such as a locked settings file of the Claude app, the old entry was taken out and the new one was not put in.
+- **A page you scrolled down is not empty when the next build starts.**
+- **A newer version is offered in a window that said "up to date" before.**
+- **The to-do bar survives resuming a Claude session** until its list changes, and a picture letter in a long step name no longer stops it.
+- **`check.py` says what is wrong** with a rule file that is not in the right form, an option with nothing after it, and a folder with nothing to trust, instead of showing a Python error or saying "Trusted".
+- **Small things.** A step called "Client/server tests" is shown under its own name. Lines in Chinese, Japanese and Korean no longer run out of the window. A very long line of one repeated word is checked for private values quickly.
+
 ## 0.9.6
 **In short:** private values that a build prints are hidden in more forms and in more places, a run you stop yourself is no longer reported as a failure, and a log list made with Windows PowerShell is read. This download also brings everything under 0.9.5, which had no download of its own.
 

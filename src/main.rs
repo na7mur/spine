@@ -6,6 +6,7 @@
 //! GET /status  /runs  /errors/latest  /slow  /view  /events (SSE)  /health  /  (the page)
 #![windows_subsystem = "windows"]
 
+mod adapters;
 mod claude;
 mod control;
 mod guard;
@@ -776,6 +777,28 @@ fn main() {
             say(&result.unwrap_or_else(|e| e));
             return;
         }
+    }
+    if wanted("--adapters") {
+        say(&adapters::printed(&data_folder()));
+        return;
+    }
+    if wanted("--save-adapter") {
+        // A flag with nothing after it must not take the next flag for its words.
+        let word = |flag: &str| {
+            after(flag)
+                .filter(|w| !w.starts_with("--"))
+                .map_or("", String::as_str)
+        };
+        let result = adapters::save(
+            &data_folder(),
+            word("--save-adapter"),
+            word("--program"),
+            word("--for"),
+            word("--project"),
+        );
+        let failed = result.is_err();
+        say(&result.unwrap_or_else(|e| e));
+        std::process::exit(i32::from(failed));
     }
     if wanted("--connect-claude") || wanted("--disconnect-claude") {
         let here = std::env::current_exe()

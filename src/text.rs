@@ -103,16 +103,16 @@ pub fn hide_secrets(text: &str) -> String {
     let out = re!(r#"(?i)\b(https?://)[^\s"'/@:<]+@"#).replace_all(&out, "$1<secret>@");
     // A name with one of these words in it, "=", and a value in quotes: "...", '...' or \"...\".  A line that was cut
     // off has no closing quote, and is then hidden to its end.
-    let out = re!(r#"(?im)((?:token|key|password|passwd|pwd|secret)[\w-]*)([ \t]*=[ \t]*)(?:\\"(?:[^"\\\n]|\\[^"\n])*(?:\\"|\\?$)|"(?:[^"\\\n]|\\[^\n])*(?:"|\\?$)|'[^'\n]*(?:'|$))"#)
+    let out = re!(r#"(?im)((?:token|key|password|passwd|pwd|secret)[\w-]{0,64})([ \t]*=[ \t]*)(?:\\"(?:[^"\\\n]|\\[^"\n])*(?:\\"|\\?$)|"(?:[^"\\\n]|\\[^\n])*(?:"|\\?$)|'[^'\n]*(?:'|$))"#)
         .replace_all(&out, "$1$2<secret>");
     // The same without quotes (API_KEY, DB_PASSWORD, access_token, client_secret...).
-    let out = re!(r#"(?i)((?:token|key|password|passwd|pwd|secret)[\w-]*)=[^\s"',;]+"#)
+    let out = re!(r#"(?i)((?:token|key|password|passwd|pwd|secret)[\w-]{0,64})=[^\s"',;]+"#)
         .replace_all(&out, "$1=<secret>");
     // As an option of a command, with the value after a space.
     let out = re!(r#"(?im)(^|\s)(--[\w-]*(?:token|password|passwd|secret|api-?key))[ \t]+(?:"[^"\n]*(?:"|$)|'[^'\n]*(?:'|$)|[^\s"'-]\S*)"#)
         .replace_all(&out, "$1$2 <secret>");
     // With a colon, as in JSON and YAML; "key:" alone is too common a word to hide.
-    re!(r#"(?im)((?:token|password|passwd|secret|api[_-]?key)[\w-]*)(\\?["']?\s*:\s*)(?:\\"(?:[^"\\\n]|\\[^"\n])*(?:\\"|\\?$)|"(?:[^"\\\n]|\\[^\n])*(?:"|\\?$)|'[^'\n]*(?:'|$)|[^\s"',;]+)"#)
+    re!(r#"(?im)((?:token|password|passwd|secret|api[_-]?key)[\w-]{0,64})(\\?["']?\s*:\s*)(?:\\"(?:[^"\\\n]|\\[^"\n])*(?:\\"|\\?$)|"(?:[^"\\\n]|\\[^\n])*(?:"|\\?$)|'[^'\n]*(?:'|$)|[^\s"',;]+)"#)
         .replace_all(&out, "$1$2<secret>")
         .into_owned()
 }

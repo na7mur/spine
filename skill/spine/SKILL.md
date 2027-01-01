@@ -77,6 +77,14 @@ without asking the user:
    (`{"rules": [{"changed": "src/cart/*", "run": "npm test -- cart"}], "full": "npm test"}`), or for Python without
    rules, the `test_<name>.py` files. Run the full check once before calling work done.
 
+## When the user asks for a Spine rebuilt for a task or project
+
+Build it from a copy of the source, test it, then let it store itself:
+`spine --save-adapter "<name>" --program "<built .exe>" --for "<what it does, one plain line>" --project "<project name>"`.
+It then shows in Spine's **adapters** tab, and `spine --adapters` lists them all: look there before building one again. The
+same name replaces it and keeps the one before. They are kept on this PC only: never commit or upload one, and do not
+start one or put it in place of the installed Spine without asking.
+
 ## Which tool, when
 
 | You want to know | Call |

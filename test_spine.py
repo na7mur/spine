@@ -556,11 +556,46 @@ class Accuracy(unittest.TestCase):
             slowness.hide_secrets = real
 
     def test_one_very_long_line_does_not_hold_the_answer_up(self):
-        for unit in ("a.b-", "a/b:", "word ", "--x ", '"', "\\", "a = ", "a: "):
+        for unit in ("a.b-", "key-", "a/b:", "word ", "--x ", '"', "\\", "a = ", "a: "):
             line = unit * (40_000 // len(unit))
             began = time.perf_counter()
             self.assertEqual(slowness.hide_secrets(line), line)
             self.assertLess(time.perf_counter() - began, 2.0, repr(unit))
+
+    def said(self, *argv):
+        """(exit code, what it printed) of check.py with these words; no monitor is asked or started."""
+        kept, check.ensure_running = check.ensure_running, lambda **_: None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = check.main(list(argv))
+        finally:
+            check.ensure_running = kept
+        return code, out.getvalue()
+
+    def test_trust_says_so_when_there_is_nothing_to_trust(self):
+        code, words = self.said("trust", "--in", tempfile.mkdtemp())
+        self.assertEqual(code, 1)
+        self.assertIn("no .spine.json", words)
+
+    def test_an_odd_rule_file_is_said_in_one_line(self):
+        folder = Path(tempfile.mkdtemp())
+        (folder / "a.py").write_text("x", "utf-8")
+        kept, check.changed_files = check.changed_files, lambda _: ["a.py"]
+        try:
+            for text in ('["npm test"]', '{"rules": {"a": 1}}', '{"rules": ["npm test"]}', '{"rules": [{"changed": "*"}]}',
+                         '{"rules": [{"changed": "*", "run": 5}]}', '{"full": ["npm", "test"]}'):
+                (folder / ".spine.json").write_text(text, "utf-8")
+                with self.assertRaises(SystemExit, msg=text) as stop:
+                    self.said("affected", "--in", str(folder))
+                self.assertIn(".spine.json", str(stop.exception), text)
+        finally:
+            check.changed_files = kept
+
+    def test_an_option_with_nothing_after_it_shows_the_help(self):
+        for words in (("trust", "--in"), ("affected", "--in"), ("resume", "--in"), ("resume", "--name"), ("wait", "soon")):
+            code, said = self.said(*words)
+            self.assertEqual(code, 2, words)
+            self.assertIn("check.py", said, words)
 
     def test_two_chat_exports_in_one_second_do_not_overwrite(self):                # R1-15
         import export_chat
@@ -720,8 +755,9 @@ class Damaged(unittest.TestCase):
         for name in ("fixes", "trusted"):
             (check.DATA / f"{name}.json").write_text('{"mine": {"fix": "ab', "utf-8")
         check.seen_failure("Python is missing the module left_pad.")
+        (Path(self.folder) / ".spine.json").write_text("{}", "utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(check.trust(tempfile.mkdtemp()), 0)
+            self.assertEqual(check.trust(self.folder), 0)
         for name in ("fixes", "trusted"):
             kept, = check.DATA.glob(f"{name}.bad-*.json")
             self.assertEqual(kept.read_text("utf-8"), '{"mine": {"fix": "ab')
@@ -1202,7 +1238,10 @@ class Versions(unittest.TestCase):
         text = (Path(__file__).resolve().parent / "installer" / "spine.iss").read_text("utf-8")
         run = text[text.index("\n[Run]"):text.index("\n[UninstallRun]")]
         self.assertLess(run.index("--stop"), run.index("nowait skipifsilent"))
-        after = text[text.index("procedure CurStepChanged(Step"):text.index("function InitializeUninstall")]
+        after = text[text.index("procedure CurStepChanged(Step"):text.index("procedure EndSpine;")]
+        # Windows asks "are you sure?" after InitializeUninstall: nothing may be stopped there yet.
+        self.assertNotIn("function InitializeUninstall", text)
+        self.assertIn("  if Step = usUninstall then\n    EndSpine;", text)
         self.assertNotIn("--stop", after)
 
 
