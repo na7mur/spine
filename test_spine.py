@@ -755,8 +755,9 @@ class Damaged(unittest.TestCase):
         for name in ("fixes", "trusted"):
             (check.DATA / f"{name}.json").write_text('{"mine": {"fix": "ab', "utf-8")
         check.seen_failure("Python is missing the module left_pad.")
+        (Path(self.folder) / ".spine.json").write_text("{}", "utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(check.trust(tempfile.mkdtemp()), 0)
+            self.assertEqual(check.trust(self.folder), 0)
         for name in ("fixes", "trusted"):
             kept, = check.DATA.glob(f"{name}.bad-*.json")
             self.assertEqual(kept.read_text("utf-8"), '{"mine": {"fix": "ab')
@@ -1237,7 +1238,10 @@ class Versions(unittest.TestCase):
         text = (Path(__file__).resolve().parent / "installer" / "spine.iss").read_text("utf-8")
         run = text[text.index("\n[Run]"):text.index("\n[UninstallRun]")]
         self.assertLess(run.index("--stop"), run.index("nowait skipifsilent"))
-        after = text[text.index("procedure CurStepChanged(Step"):text.index("function InitializeUninstall")]
+        after = text[text.index("procedure CurStepChanged(Step"):text.index("procedure EndSpine;")]
+        # Windows asks "are you sure?" after InitializeUninstall: nothing may be stopped there yet.
+        self.assertNotIn("function InitializeUninstall", text)
+        self.assertIn("  if Step = usUninstall then\n    EndSpine;", text)
         self.assertNotIn("--stop", after)
 
 
